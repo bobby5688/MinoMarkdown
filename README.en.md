@@ -8,7 +8,7 @@
 
 Plans, reports, reading notes, technical documents: nearly everything an AI writes is Markdown. There is more of it every day, and it keeps getting longer, yet most of the time we read it as source full of symbols in an editor, or as a plain web page in a preview pane. Mino is a local Markdown reader and editor that puts its effort into reading, so these documents read like a typeset book:
 
-- **Typeset for reading**: sixteen reading styles (White, Off-white, High Contrast, Terracotta, Book Page, Xuan Paper, Parchment, Kraft, Soft Green, and seven night styles) with paper texture, and layouts (academic, official, technical, typewriter) that go with any paper; Chinese, Western and code fonts chosen separately, with fourteen bundled fonts such as Source Han Serif and LXGW WenKai that work offline; adjustable line width, paragraph spacing and first-line indent, and Western layout for a mostly-Western document.
+- **Typeset for reading**: sixteen reading styles (White, Off-white, High Contrast, Terracotta, Book Page, Xuan Paper, Parchment, Kraft, Bamboo, Peach, Linen, Moonlight, Cotton, and three night styles) with paper texture, and layouts (academic, official, technical, typewriter) that go with any paper; Chinese, Western and code fonts chosen separately, with fourteen bundled fonts such as Source Han Serif and LXGW WenKai that work offline; adjustable line width, paragraph spacing and first-line indent, and Western layout for a mostly-Western document.
 - **Diagrams and code get the same care**: Mermaid diagrams in eight looks, including the hand-drawn Marker, Pencil, Chalk and Fountain Pen; code highlighting in seven color schemes, or colors you set role by role.
 - **Edit where you read**: press `⌘⇧R` to edit the typeset page itself, WYSIWYG; pasted images go into an `assets/` folder beside the document when you save.
 - **More than Markdown**: 55 file extensions in all. Markdown; plain text, with UTF-8, UTF-16, GB18030 and Big5 recognized; 50 kinds of source and configuration files such as JSON, YAML, Python, Rust and Swift, with highlighting and line numbers, and CSV/TSV shown as tables; and read-only PDF.
@@ -35,7 +35,7 @@ The interface is available in Simplified Chinese and English; the screenshots sh
 
 **Reading**
 - A document opened from Finder or the sidebar starts in reading mode: the editing controls are hidden, progress is shown, Space turns the page, and a click enlarges an image.
-- Sixteen reading styles: White, Off-white, High Contrast, Terracotta, Book Page, Xuan Paper, Parchment, Kraft and Soft Green, and seven night styles. They can follow the system appearance.
+- Sixteen reading styles: White, Off-white, High Contrast, Terracotta, Book Page, Xuan Paper, Parchment, Kraft, Bamboo, Peach, Linen, Moonlight, Cotton, and three night styles (Night Blossom, Indigo, and Warm Gray). They can follow the system appearance.
 - Five layouts (standard, academic, official, technical, typewriter) chosen apart from the paper; `> [!NOTE]` alerts, a `[TOC]` table of contents, quote styles, rounded tables and focus mode.
 - Chinese, Western and code fonts are chosen separately. Bundled and usable offline: Source Han Serif, LXGW WenKai, Source Han Sans, Zhuque Fangsong, ChillKai, Long Cang and Ma Shan Zheng; Source Serif, Literata, EB Garamond and Inter; JetBrains Mono, Fira Code and Source Code Pro. Fonts installed on your Mac can be used too.
 - Line width, paragraph spacing, first-line indent and table style are adjustable; number columns align right, and a mostly-Western document gets Western layout.

@@ -1,7 +1,8 @@
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { textureBackground, textureFiles, type TextureId } from '../src/features/reading/textures'
+import { readingStyle } from '../src/features/reading/styles'
+import { textureBackground, textureFiles, type BaseTextureId as TextureId } from '../src/features/reading/textures'
 // The generator is plain Node; the tests read the committed layers with its decoder.
 import { PERIOD, decodePng, encodePng, layerFile, outputDir, readLayer, renderLayer, textureSpecs } from '../scripts/generate-paper-textures.mjs'
 
@@ -14,9 +15,6 @@ const KiB = 1024
 const N = PERIOD
 /** The strength the app applies by default: the texture veiled 40% with the page color. */
 const DEFAULT_STRENGTH = 0.6
-
-// The page colors the layers are tinted for. styles.ts must use the same ones.
-const pages: Record<TextureId, string> = { paper: '#f6efe0', xuan: '#f5f3ea', parchment: '#ead6a8', kraft: '#c9a878' }
 
 const wrap = (value: number, size: number) => ((value % size) + size) % size
 const rgb = (color: string) => [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16))
@@ -185,10 +183,10 @@ function interiorShare(mask: Uint8Array) {
 }
 
 describe('paper textures', { timeout: 120_000 }, () => {
-  it('covers the four papers, tinted for their page colors, and the app stacks the same layers', () => {
-    expect(specs.map((item) => item.id)).toEqual(['paper', 'xuan', 'parchment', 'kraft'])
+  it('covers the five base papers, tinted for their page colors, and the app stacks the same layers', () => {
+    expect(specs.map((item) => item.id)).toEqual(['paper', 'xuan', 'parchment', 'kraft', 'mint'])
     for (const paper of specs) {
-      expect(paper.paper, paper.id).toBe(pages[paper.id])
+      expect(paper.paper, paper.id).toBe(readingStyle(paper.id).paper)
       // The app draws the layer files themselves, top layer first; an export puts in the data URIs it read from them (T98).
       const files = paper.layers.map((layer) => `/src/assets/paper/${layerFile(paper, layer)}`)
       expect(textureFiles(paper.id), paper.id).toEqual(files)
@@ -352,9 +350,9 @@ describe('paper textures', { timeout: 120_000 }, () => {
   it('stays clean: no shift of the page color, no stains, no dark blobs', () => {
     // Largest allowed drop of a 7x7 px area below its 33x33 px surroundings. Parchment pores sit in clusters
     // and kraft has flecks, so they get more room; nothing may look like a spot of dirt on book paper or xuan.
-    const blob: Record<TextureId, number> = { paper: 0.035, xuan: 0.04, parchment: 0.055, kraft: 0.065 }
+    const blob: Record<TextureId, number> = { paper: 0.035, xuan: 0.04, parchment: 0.055, kraft: 0.065, mint: 0.025 }
     // Largest allowed spread of 64 px patch means. Only parchment has tonal clouds (bounded in its own test).
-    const patchy: Record<TextureId, number> = { paper: 0.006, xuan: 0.004, parchment: 0.03, kraft: 0.012 }
+    const patchy: Record<TextureId, number> = { paper: 0.006, xuan: 0.004, parchment: 0.03, kraft: 0.012, mint: 0.004 }
     for (const paper of specs) {
       const values = delta(paper.id)
       expect(Math.abs(mean(values)), `${paper.id} mean`).toBeLessThan(0.02)

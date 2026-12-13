@@ -135,7 +135,9 @@ describe('Mino Reader reading page', () => {
     expect([settings.theme, settings.editorFontSize, settings.codeFont]).toEqual(['paper', 16, 'auto'])
     expect('unknown' in settings).toBe(false)
     expect(dayNightOf('system')).toBe('system')
-    expect(dayNightOf('midnight')).toBe('night')
+    expect(validLook({ theme: 'midnight', dayTheme: 'moon', nightTheme: 'pine' })).toEqual({ theme: 'dark', dayTheme: 'moon', nightTheme: 'charcoal' })
+    expect(dayNightOf('dark')).toBe('night')
+    expect(dayNightOf('moon')).toBe('day')
     expect(themeFor('day', { dayTheme: 'xuan', nightTheme: 'dark' })).toEqual({ theme: 'xuan' })
   })
 

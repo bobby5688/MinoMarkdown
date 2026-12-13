@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { buildExportStyle, HTML_FONT_BUDGET, PRINT_FONT_BUDGET } from '../src/features/export/exportStyle'
 import { renderExport } from '../src/features/export/renderHtml'
 import { PAGE_RADIUS } from '../src/features/reading/css'
-import { CJK_MATCHED_SUFFIX, fontStack, matchedForCjk, KAI_FAMILY, MONO_FAMILY, SERIF_FAMILY, SOURCE_SERIF_FAMILY, withoutBundledFonts } from '../src/features/reading/fonts'
+import { CJK_MATCHED_SUFFIX, fontStack, matchedForCjk, KAI_FAMILY, MA_SHAN_FAMILY, MONO_FAMILY, SERIF_FAMILY, SOURCE_SERIF_FAMILY, withoutBundledFonts } from '../src/features/reading/fonts'
 import type { FontFace } from '../src/features/reading/fontFaces'
-import { readingStyle } from '../src/features/reading/styles'
+import { readingStyle, styleIds } from '../src/features/reading/styles'
 import { defaultReadingSettings, documentTypography } from '../src/app/readingSettings'
 
 const face = (file: string, ranges: [number, number][] | null, family = SERIF_FAMILY, style: FontFace['style'] = 'normal', weight = '400'): FontFace => ({ family, weight, style, file, url: `/assets/${file}`, ranges, unicodeRange: ranges ? ranges.map(([a, b]) => `U+${a.toString(16)}-${b.toString(16)}`).join(',') : null })
@@ -79,6 +79,14 @@ describe('export style', () => {
     expect(result.stylesheet).not.toContain('font-style:italic')
     expect(result.stylesheet).not.toContain('/assets/')
     expect(docFont(result.stylesheet)).toBe(matchedForCjk(fontStack('auto', 'auto', 'song')))
+  })
+
+  it('embeds the handwritten Chinese font with the lighter kraft background', async () => {
+    const kraft = input({ style: readingStyle('kraft'), faces: [...faces, face('kaishu.woff2', [[0x4e00, 0x9fff]], MA_SHAN_FAMILY)] })
+    const result = await buildExportStyle(kraft.value)
+    expect(kraft.read.sort()).toEqual(['/assets/kaishu.woff2', '/assets/mono.woff2'])
+    expect(result.stylesheet).toContain('--surface:#d3b790;')
+    expect(result.stylesheet).toContain(`font-family:'${MA_SHAN_FAMILY}'`)
   })
 
   it('embeds italic faces only for a document with emphasis', async () => {
@@ -266,8 +274,9 @@ describe('export style', () => {
     expect(html).not.toMatch(/https?:\/\//)
     const plainCsp = await renderExport('正文', '导出', async () => null)
     expect(plainCsp.html).toContain("font-src 'none'")
-    for (const id of ['white', 'mist', 'xuan', 'parchment', 'kraft', 'mint', 'charcoal', 'dark', 'gray', 'slate', 'dusk']) {
+    for (const id of styleIds) {
       const other = await buildExportStyle(input({ style: readingStyle(id) }).value)
+      if (readingStyle(id).texture) expect(other.stylesheet, id).toContain('--paper-texture:url("data:image/png;base64,')
       expect(externalReferences(other.stylesheet), id).toEqual([])
       expect(other.stylesheet, id).not.toMatch(/https?:\/\/|feTurbulence/)
     }

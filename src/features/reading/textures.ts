@@ -1,4 +1,5 @@
-export type TextureId = 'paper' | 'xuan' | 'parchment' | 'kraft'
+export type BaseTextureId = 'paper' | 'xuan' | 'parchment' | 'kraft' | 'mint'
+export type TextureId = BaseTextureId | 'peach' | 'linen' | 'moon' | 'cotton'
 
 /**
  * Paper layers from scripts/generate-paper-textures.mjs, by the URL the build gives each file. The app draws
@@ -8,22 +9,36 @@ export type TextureId = 'paper' | 'xuan' | 'parchment' | 'kraft'
  */
 const files = import.meta.glob<string>('../../assets/paper/*.png', { query: '?url', import: 'default', eager: true })
 
-/**
- * Each paper's layers, top first, with the side in CSS px each one is drawn at. This mirrors `textureSpecs`
- * in the generator (tests/paper-textures.test.ts keeps the two in step). The grain tile is small and
- * repeats often; the structure layers repeat every 1024 px, wider than a page column. Cloud layers are
- * stored at 256 px and drawn at 1024 px.
- */
-const layers: Record<TextureId, Array<[name: string, size: number]>> = {
-  paper: [['fibers', 1024], ['laid', 384], ['grain', 256]],
-  xuan: [['fibers', 1024], ['laid', 432], ['grain', 256]],
-  parchment: [['pores', 1024], ['clouds', 1024], ['grain', 256]],
-  kraft: [['fibers', 1024], ['clouds', 1024], ['grain', 256]],
+// Each pair names the PNG and its tile size in CSS pixels. The first five recipes mirror
+// textureSpecs in the generator. Tinted stationery mixes those transparent layers without
+// shipping extra assets or making older desktop servers supply new files to the phone.
+type Layer = readonly [name: string, size: number]
+const paperFiber = ['paper-fibers', 1024] as const
+const xuanFiber = ['xuan-fibers', 1024] as const
+const kraftFiber = ['kraft-fibers', 1024] as const
+const bookLines = ['paper-laid', 384] as const
+const xuanLines = ['xuan-laid', 432] as const
+const parchmentClouds = ['parchment-clouds', 1024] as const
+const kraftClouds = ['kraft-clouds', 1024] as const
+const bookGrain = ['paper-grain', 256] as const
+const xuanGrain = ['xuan-grain', 256] as const
+const kraftGrain = ['kraft-grain', 256] as const
+
+const layers: Record<TextureId, Layer[]> = {
+  paper: [paperFiber, bookLines, bookGrain],
+  xuan: [xuanFiber, xuanLines, xuanGrain],
+  parchment: [['parchment-pores', 1024], parchmentClouds, ['parchment-grain', 256]],
+  kraft: [kraftFiber, kraftClouds, kraftGrain],
+  mint: [['mint-fibers', 1024], ['mint-laid', 384], ['mint-grain', 256]],
+  peach: [xuanFiber, xuanGrain],
+  linen: [kraftFiber, xuanLines, xuanGrain],
+  moon: [paperFiber, xuanLines, xuanGrain],
+  cotton: [paperFiber, bookGrain],
 }
 
 /** The files of a paper's layers, top layer first. */
 export function textureFiles(id: TextureId | null): string[] {
-  return id ? (layers[id] ?? []).map(([name]) => files[`../../assets/paper/${id}-${name}.png`]).filter(Boolean) : []
+  return id ? (layers[id] ?? []).map(([name]) => files[`../../assets/paper/${name}.png`]).filter(Boolean) : []
 }
 
 /**

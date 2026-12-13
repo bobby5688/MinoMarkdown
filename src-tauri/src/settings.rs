@@ -39,9 +39,9 @@ fn default_pdf_mode() -> String { "print".into() }
 fn default_page_size() -> String { "a4".into() }
 fn default_page_margin() -> String { "standard".into() }
 /// The reading styles (T62, night styles revised in T74, four added in T123); `src/features/reading/styles.ts` lists the same IDs.
-const STYLE_IDS: &[&str] = &["white", "mist", "contrast", "clay", "paper", "xuan", "parchment", "kraft", "mint", "charcoal", "dark", "gray", "slate", "pine", "midnight", "dusk"];
+const STYLE_IDS: &[&str] = &["white", "mist", "contrast", "clay", "paper", "xuan", "parchment", "kraft", "mint", "peach", "linen", "moon", "cotton", "charcoal", "dark", "dusk"];
 /// Style IDs of earlier versions and their replacements; the same table is `legacyStyleIds` in styles.ts.
-const LEGACY_STYLE_IDS: &[(&str, &str)] = &[("light", "white"), ("blueprint", "white"), ("newsprint", "mist"), ("eink", "mist"), ("butter", "paper"), ("amber", "paper"), ("graphite", "dark"), ("ink", "charcoal"), ("black", "charcoal")];
+const LEGACY_STYLE_IDS: &[(&str, &str)] = &[("light", "white"), ("blueprint", "white"), ("newsprint", "mist"), ("eink", "mist"), ("butter", "paper"), ("amber", "paper"), ("graphite", "dark"), ("ink", "charcoal"), ("black", "charcoal"), ("gray", "charcoal"), ("slate", "dark"), ("pine", "charcoal"), ("midnight", "dark"), ("wisteria", "cotton")];
 fn is_style(id: &str) -> bool { STYLE_IDS.contains(&id) }
 /// The layouts (T122): how headings, quotes and the page are set, chosen apart from the paper; `layouts.ts` lists the same IDs.
 const LAYOUT_IDS: &[&str] = &["standard", "academic", "official", "technical", "typewriter"];

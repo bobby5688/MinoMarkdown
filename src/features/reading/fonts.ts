@@ -105,7 +105,7 @@ export const codeFonts: readonly FontOption[] = [
 const optionById = new Map([...cjkFonts, ...latinFonts, ...codeFonts].map((option) => [`${option.script}:${option.id}`, option]))
 
 /** The Chinese font a style recommends when the choice is `auto`. A `hei` style reads in Noto Sans SC. */
-const styleCjk: Record<StyleFont, string> = { song: 'song', kai: 'kai', hei: 'sans' }
+const styleCjk: Record<StyleFont, string> = { song: 'song', kai: 'kai', kaishu: 'kaishu', hei: 'sans' }
 /** The Western font that goes with a Chinese font when the choice is `auto`; null keeps the Chinese font's own Latin. */
 const pairedLatin: Record<FontKind, string | null> = { serif: 'source-serif', fangsong: 'source-serif', kai: null, sans: null, mono: null }
 

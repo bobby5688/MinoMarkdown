@@ -11,7 +11,7 @@ const typography = (style: ReadingStyle, overrides: Partial<Typography> = {}): T
 
 describe('reading styles', () => {
   it('lists the 16 styles in order with every field filled in', () => {
-    expect(styleIds).toEqual(['white', 'mist', 'contrast', 'clay', 'paper', 'xuan', 'parchment', 'kraft', 'mint', 'charcoal', 'dark', 'gray', 'slate', 'pine', 'midnight', 'dusk'])
+    expect(styleIds).toEqual(['white', 'mist', 'contrast', 'clay', 'paper', 'xuan', 'parchment', 'kraft', 'mint', 'peach', 'linen', 'moon', 'cotton', 'charcoal', 'dark', 'dusk'])
     expect(readingStyles.map((style) => style.id)).toEqual([...styleIds])
     expect(themeIds).toEqual(['system', ...styleIds])
     for (const style of readingStyles) {
@@ -21,17 +21,21 @@ describe('reading styles', () => {
       expect(style.title, `${style.id} title is the accent`).toBe(style.link)
       expect(style.ui.accent, `${style.id} accent`).toBe(style.link)
     }
-    expect(dayStyleIds).toEqual(['white', 'mist', 'contrast', 'clay', 'paper', 'xuan', 'parchment', 'kraft', 'mint'])
-    expect(nightStyleIds).toEqual(['charcoal', 'dark', 'gray', 'slate', 'pine', 'midnight', 'dusk'])
+    expect(dayStyleIds).toEqual(['white', 'mist', 'contrast', 'clay', 'paper', 'xuan', 'parchment', 'kraft', 'mint', 'peach', 'linen', 'moon', 'cotton'])
+    expect(nightStyleIds).toEqual(['charcoal', 'dark', 'dusk'])
   })
 
   it('maps every style ID of earlier versions to a style that exists', () => {
-    expect(Object.keys(legacyStyleIds).sort()).toEqual(['amber', 'black', 'blueprint', 'butter', 'eink', 'graphite', 'ink', 'light', 'newsprint'])
+    expect(Object.keys(legacyStyleIds).sort()).toEqual(['amber', 'black', 'blueprint', 'butter', 'eink', 'graphite', 'gray', 'ink', 'light', 'midnight', 'newsprint', 'pine', 'slate', 'wisteria'])
     for (const [old, current] of Object.entries(legacyStyleIds)) {
       expect(isStyleId(old), `${old} is retired`).toBe(false)
       expect(isStyleId(current), `${old} → ${current}`).toBe(true)
       expect(migrateStyleId(old)).toBe(current)
       expect(readingStyle(old).id).toBe(current)
+    }
+    for (const id of ['gray', 'slate', 'pine', 'midnight']) {
+      expect(nightStyleIds).toContain(resolveStyleId('system', 'mint', id, true))
+      expect(readingStyle(id).dark).toBe(true)
     }
     expect(readingStyle('light').id).toBe('white')
     expect(readingStyle('graphite').id).toBe('dark')
@@ -91,6 +95,25 @@ describe('reading styles', () => {
   // neutrality is measured as the spread between the color channels as well.
   const channelSpread = (hex: string) => { const rgb = parseHex(hex); return Math.max(...rgb) - Math.min(...rgb) }
 
+  it('pairs lighter kraft paper with handwritten Ma Shan Zheng and honors explicit font choices', () => {
+    const kraft = readingStyle('kraft')
+    expect(kraft.paper).toBe('#d3b790')
+    expect(documentFontFamily(defaultReadingSettings, kraft)).toMatch(/^'Mino Ma Shan Zheng'/)
+    expect(documentFontFamily({ cjkFont: 'song', latinFont: 'auto' }, kraft)).toContain('Mino Noto Serif SC')
+    expect(documentFontFamily({ cjkFont: 'kaishu', latinFont: 'source-serif' }, readingStyle('charcoal'))).toContain("'Mino Source Serif 4', 'Mino Ma Shan Zheng'")
+  })
+
+  it('keeps the new papers and night backgrounds nearly neutral and uses WenKai for their Chinese text', () => {
+    expect(readingStyle('wisteria').id).toBe('cotton')
+    for (const id of ['mint', 'peach', 'linen', 'moon', 'cotton', 'charcoal', 'dark']) {
+      const style = readingStyle(id)
+      expect(channelSpread(style.paper), id).toBeLessThanOrEqual(style.dark ? 6 : 14)
+      expect(channelSpread(style.text), id).toBeLessThanOrEqual(12)
+      expect(documentFontFamily(defaultReadingSettings, style), id).toContain('Mino LXGW WenKai')
+      expect(documentFontFamily({ ...defaultReadingSettings, cjkFont: 'song' }, style), id).toContain('Mino Noto Serif SC')
+    }
+  })
+
   it('tints the chrome lightly toward the paper (T108), and keeps dark chrome for night styles only', () => {
     for (const style of readingStyles) {
       const page = channelSpread(style.paper)
@@ -143,7 +166,8 @@ describe('reading styles', () => {
 
   it('uses offline paper layers for the paper styles only and no generated SVG noise', () => {
     const textured = readingStyles.filter((style) => style.texture).map((style) => style.id)
-    expect(textured).toEqual(['paper', 'xuan', 'parchment', 'kraft'])
+    expect(textured).toEqual(['paper', 'xuan', 'parchment', 'kraft', 'mint', 'peach', 'linen', 'moon', 'cotton'])
+    expect(new Set(textured.map((id) => styleVariables(readingStyle(id))['--paper-texture'])).size).toBe(textured.length)
     const css = appStylesheet()
     expect(css).not.toMatch(/feTurbulence/)
     // The only SVG is the alert icons (T121), drawn as masks: no paper is made of generated SVG noise.
@@ -162,7 +186,7 @@ describe('reading styles', () => {
       const layers = vars['--paper-texture'].split(', ')
       expect(layers.length, style.id).toBeGreaterThanOrEqual(2)
       // The app's own files, drawn from where the build puts them; nothing is fetched from elsewhere (T98).
-      for (const layer of layers) expect(layer, style.id).toMatch(new RegExp(`^url\\("/src/assets/paper/${style.id}-[a-z]+\\.png"\\)$`))
+      for (const layer of layers) expect(layer, style.id).toMatch(new RegExp(`^url\\("/src/assets/paper/(paper|xuan|parchment|kraft|mint)-[a-z]+\\.png"\\)$`))
       const sizes = vars['--paper-texture-size'].split(', ')
       expect(sizes.length, `${style.id} sizes`).toBe(layers.length)
       for (const size of sizes) expect(size, style.id).toMatch(/^(\d+)px \1px$/)

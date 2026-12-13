@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { defaultReadingSettings, type ReadingSettings } from '../../src/app/readingSettings'
 import { MAX_EDITOR_FONT_SIZE, MIN_EDITOR_FONT_SIZE } from '../../src/app/textZoom'
 import { isLayout } from '../../src/features/reading/layouts'
-import { isStyleId, readingStyle } from '../../src/features/reading/styles'
+import { migrateStyleId, readingStyle } from '../../src/features/reading/styles'
 
 /**
  * How the phone reads (T145): the computer's reading settings, from `info`, with what was changed on the phone in the
@@ -18,9 +18,12 @@ export function validLook(value: unknown): PhoneLook {
   const look: PhoneLook = {}
   if (typeof value !== 'object' || value === null) return look
   const { theme, dayTheme, nightTheme, layout, editorFontSize, editorLineHeight, textAlign } = value as Record<string, unknown>
-  if (theme === 'system' || (typeof theme === 'string' && isStyleId(theme))) look.theme = theme
-  if (typeof dayTheme === 'string' && isStyleId(dayTheme) && !readingStyle(dayTheme).dark) look.dayTheme = dayTheme
-  if (typeof nightTheme === 'string' && isStyleId(nightTheme) && readingStyle(nightTheme).dark) look.nightTheme = nightTheme
+  const current = (id: unknown) => typeof id === 'string' ? migrateStyleId(id) : null
+  const selected = theme === 'system' ? theme : current(theme)
+  const day = current(dayTheme), night = current(nightTheme)
+  if (selected) look.theme = selected
+  if (day && !readingStyle(day).dark) look.dayTheme = day
+  if (night && readingStyle(night).dark) look.nightTheme = night
   if (isLayout(layout)) look.layout = layout
   if (typeof editorFontSize === 'number' && Number.isInteger(editorFontSize) && editorFontSize >= MIN_EDITOR_FONT_SIZE && editorFontSize <= MAX_EDITOR_FONT_SIZE) look.editorFontSize = editorFontSize
   if (editorLineHeight === 'compact' || editorLineHeight === 'comfortable' || editorLineHeight === 'relaxed') look.editorLineHeight = editorLineHeight

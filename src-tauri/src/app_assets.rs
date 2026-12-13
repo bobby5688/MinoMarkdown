@@ -6,7 +6,7 @@ fn plain_name(name: &str) -> bool {
 
 /// The paper textures of the reading styles (T98). The page already draws these files; an export reads them to
 /// carry its paper inside the exported page.
-const PAPERS: [&str; 4] = ["paper-", "xuan-", "parchment-", "kraft-"];
+const PAPERS: [&str; 5] = ["mint-", "paper-", "xuan-", "parchment-", "kraft-"];
 
 /// Only built WOFF2 font files and paper texture layers under `/assets/` can be read, for embedding in exported
 /// HTML and print pages, and the character maps and standard fonts the PDF renderer needs (T86): the webview's
@@ -42,7 +42,7 @@ mod tests {
     #[test]
     fn only_bundled_woff2_files_are_readable() {
         assert!(allowed_path("/assets/noto-serif-sc-116-400-normal-B1x_9a.woff2"));
-        for path in ["/assets/kraft-fibers-B1x_9a.png", "/assets/paper-grain-Dk2.png", "/assets/xuan-laid-a.png", "/assets/parchment-pores-a.png"] { assert!(allowed_path(path), "{path}"); }
+        for path in ["/assets/mint-fibers-A3z.png", "/assets/kraft-fibers-B1x_9a.png", "/assets/paper-grain-Dk2.png", "/assets/xuan-laid-a.png", "/assets/parchment-pores-a.png"] { assert!(allowed_path(path), "{path}"); }
         for path in ["/assets/logo.png", "/assets/icon-kraft-.png", "/assets/kraft-/x.png", "/assets/kraft-..png", "/assets/kraft-a.png.js", "/kraft-a.png", "/assets/kraft-a.svg"] { assert!(!allowed_path(path), "{path}"); }
         for path in ["/assets/../index.html", "/assets/a/b.woff2", "/assets/x.js", "/etc/passwd", "assets/x.woff2", "/assets/.woff2", "/assets/x%2F.woff2", "/assets/x..woff2", "/node_modules/a.woff2", "/assets/x.woff2?"] {
             assert!(!allowed_path(path), "{path}");

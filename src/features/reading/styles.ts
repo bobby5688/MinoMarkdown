@@ -10,9 +10,9 @@ import type { TextureId } from './textures'
  * cool one; the page and the accent still carry the style's color, and the chrome's text stays neutral.
  */
 export type { TextureId }
-export type StyleGroup = 'plain' | 'paper' | 'eye' | 'night'
+export type StyleGroup = 'plain' | 'paper' | 'night'
 /** The Chinese font a style recommends; see `fonts.ts` for the faces behind each. */
-export type StyleFont = 'song' | 'kai' | 'hei'
+export type StyleFont = 'song' | 'kai' | 'kaishu' | 'hei'
 export type CodeTheme = 'light' | 'warm' | 'deep' | 'night'
 
 export type UiColors = { sidebar: string; chrome: string; raised: string; line: string; hover: string; selected: string; accent: string; accentInk: string; danger: string }
@@ -65,19 +65,22 @@ export type ReadingStyle = ReadingStyleSource & {
   ui: UiColors
 }
 
-export const styleIds = ['white', 'mist', 'contrast', 'clay', 'paper', 'xuan', 'parchment', 'kraft', 'mint', 'charcoal', 'dark', 'gray', 'slate', 'pine', 'midnight', 'dusk'] as const
+export const styleIds = ['white', 'mist', 'contrast', 'clay', 'paper', 'xuan', 'parchment', 'kraft', 'mint', 'peach', 'linen', 'moon', 'cotton', 'charcoal', 'dark', 'dusk'] as const
 export type StyleId = (typeof styleIds)[number]
 /** `system` follows the macOS appearance and picks the day or night style. */
 export type ThemeId = StyleId | 'system'
 export const themeIds: readonly ThemeId[] = ['system', ...styleIds]
 
 /**
- * Style IDs of earlier versions (T51's fourteen styles, and T62's pure black) and the style that replaces each. `settings.rs`
+ * Retired IDs stay in their original day or night group, including for saved system preferences. `settings.rs`
  * holds the same table, so a settings file written by an older version keeps a matching look.
  */
 export const legacyStyleIds: Readonly<Record<string, StyleId>> = {
   light: 'white', blueprint: 'white', newsprint: 'mist', eink: 'mist', butter: 'paper', amber: 'paper', graphite: 'dark', ink: 'charcoal', black: 'charcoal',
+  gray: 'charcoal', slate: 'dark', pine: 'charcoal', midnight: 'dark', wisteria: 'cotton',
 }
+
+const stationery = { group: 'paper', dark: false, font: 'kai', codeTheme: 'light' } as const
 
 const sources: ReadingStyleSource[] = [
   { id: 'white', name: '白', group: 'plain', dark: false, paper: '#ffffff', text: '#2a2d33', secondary: '#666c76', link: '#1a6fc4', texture: null, font: 'hei', codeTheme: 'light' },
@@ -89,16 +92,15 @@ const sources: ReadingStyleSource[] = [
   { id: 'paper', name: '书页', group: 'paper', dark: false, paper: '#f6efe0', text: '#2e261d', secondary: '#6a5b4a', link: '#8a4a24', texture: 'paper', font: 'song', codeTheme: 'warm', quoteMark: true },
   { id: 'xuan', name: '宣纸', group: 'paper', dark: false, paper: '#f5f3ea', text: '#211f1b', secondary: '#5f5850', link: '#a8382a', texture: 'xuan', font: 'kai', codeTheme: 'warm', quoteMark: true, ornament: true },
   { id: 'parchment', name: '羊皮卷', group: 'paper', dark: false, paper: '#ead6a8', text: '#3b2a17', secondary: '#5e4829', link: '#6f3410', texture: 'parchment', font: 'song', codeTheme: 'warm', quoteMark: true, ornament: true, aging: true },
-  { id: 'kraft', name: '牛皮纸', group: 'paper', dark: false, paper: '#c9a878', text: '#2a1c0f', secondary: '#49361f', link: '#5c210b', texture: 'kraft', font: 'kai', codeTheme: 'deep' },
-  { id: 'mint', name: '豆沙绿', group: 'eye', dark: false, paper: '#cce8cf', text: '#23342a', secondary: '#44584a', link: '#1d6140', texture: null, font: 'hei', codeTheme: 'light' },
-  { id: 'charcoal', name: '淡黑', group: 'night', dark: true, paper: '#18191b', text: '#c8cbd0', secondary: '#9397a0', link: '#8ab4e8', texture: null, font: 'hei', codeTheme: 'night', overrides: { desk: '#111113', edge: '#27282b', ui: { sidebar: '#141416', chrome: '#17171a', raised: '#232326', line: '#28282b', hover: '#1f1f22' } } },
-  { id: 'dark', name: '深灰', group: 'night', dark: true, paper: '#242427', text: '#d0d3d8', secondary: '#9a9fa8', link: '#8fc1f2', texture: null, font: 'hei', codeTheme: 'night' },
-  { id: 'gray', name: '中灰', group: 'night', dark: true, paper: '#3a3c40', text: '#e3e5e9', secondary: '#b4b8bf', link: '#a3cdf6', texture: null, font: 'hei', codeTheme: 'night', overrides: { desk: '#2a2b2e', edge: '#47494e', ui: { sidebar: '#2d2e31', chrome: '#303134', raised: '#3f4044', line: '#434449', hover: '#3a3b3f' } } },
-  { id: 'slate', name: '青灰', group: 'night', dark: true, paper: '#2a303a', text: '#d3d8e0', secondary: '#9fa8b5', link: '#8cc8e8', texture: null, font: 'hei', codeTheme: 'night' },
-  // T123: a pine-forest night in several low-saturation hues, one for each heading level (after Everpine).
-  { id: 'pine', name: '松林', group: 'night', dark: true, paper: '#1e2420', text: '#c9d3cc', secondary: '#939f98', link: '#a7c080', texture: null, font: 'hei', codeTheme: 'night', levels: { h1: '#aecb96', h2: '#a7c080', h3: '#83c092', h4: '#d295b2', strong: '#dbbc7f' } },
-  // T123: deep navy ink, for those who find gray nights too flat.
-  { id: 'midnight', name: '夜蓝', group: 'night', dark: true, paper: '#1a2230', text: '#cfd6e2', secondary: '#96a1b3', link: '#8ab8f0', texture: null, font: 'hei', codeTheme: 'night' },
+  { id: 'kraft', name: '牛皮纸', group: 'paper', dark: false, paper: '#d3b790', text: '#2a1c0f', secondary: '#49361f', link: '#5c210b', texture: 'kraft', font: 'kaishu', codeTheme: 'deep' },
+  // Keep the paper close to neutral. Its fibres distinguish the sheets, with a little ink colour in links and titles.
+  { ...stationery, id: 'mint', name: '竹青', paper: '#f1f2e9', text: '#30332d', secondary: '#595e53', link: '#435a49', texture: 'mint', overrides: { quoteLine: '#adb5a3' } },
+  { ...stationery, id: 'peach', name: '桃笺', paper: '#f8f0eb', text: '#39312e', secondary: '#685953', link: '#744e49', texture: 'peach', codeTheme: 'warm', quoteMark: true },
+  { ...stationery, id: 'linen', name: '亚麻', paper: '#eeeae0', text: '#34312b', secondary: '#615c51', link: '#62533c', texture: 'linen', codeTheme: 'warm' },
+  { ...stationery, id: 'moon', name: '月白', paper: '#eff2f3', text: '#2c3235', secondary: '#535e63', link: '#465a64', texture: 'moon' },
+  { ...stationery, id: 'cotton', name: '棉纸', paper: '#faf9f5', text: '#33332f', secondary: '#5e5e58', link: '#4d514e', texture: 'cotton', quoteMark: true },
+  { id: 'charcoal', name: '夜樱', group: 'night', dark: true, paper: '#1f191c', text: '#dfd5d4', secondary: '#b9a6a8', link: '#e6aba9', texture: null, font: 'kai', codeTheme: 'night', overrides: { desk: '#161214' } },
+  { id: 'dark', name: '靛夜', group: 'night', dark: true, paper: '#202226', text: '#d1d2d4', secondary: '#a3a7ad', link: '#bcc7d4', texture: null, font: 'kai', codeTheme: 'night', overrides: { desk: '#18191c' } },
   { id: 'dusk', name: '暖灰', group: 'night', dark: true, paper: '#2e2a26', text: '#dad3c9', secondary: '#a89e91', link: '#e2b17c', texture: null, font: 'song', codeTheme: 'night' },
 ]
 

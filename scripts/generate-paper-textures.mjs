@@ -354,7 +354,7 @@ const parchment = {
 
 /** 牛皮纸: unbleached pulp. Short streaks along the machine direction, dark and light flecks, coarse grain. */
 const kraft = {
-  id: 'kraft', paper: '#c9a878', dark: [0.5, 0.44, 0.34], light: 0.6,
+  id: 'kraft', paper: '#d3b790', dark: [0.5, 0.44, 0.34], light: 0.6,
   layers: [
     {
       name: 'fibers', pixels: 1024, size: 1024, step: 6,
@@ -399,12 +399,40 @@ const kraft = {
   ],
 }
 
+// 竹青: short, tapered bamboo pulp fibres pressed roughly along the screen. The laid
+// lines are much lighter than book paper, so they stay behind fine handwritten strokes.
+const mint = {
+  id: 'mint', paper: '#f1f2e9', dark: [0.59, 0.56, 0.45], light: 1,
+  layers: [
+    {
+      name: 'fibers', pixels: 1024, size: 1024, step: 3,
+      render(size) {
+        const random = prng(5101)
+        const values = new Float32Array(size * size)
+        for (let n = 0; n < 4600; n++) {
+          const long = random() < 0.18
+          fiber(values, size, random, {
+            x: random() * size, y: random() * size,
+            angle: long ? random.gauss() * 0.32 : random() * Math.PI,
+            length: long ? random.range(28, 68) : random.range(5, 26),
+            weight: (random() < 0.48 ? -0.05 : 0.04) * random.range(0.45, 1),
+            curl: 0.003, bend: random.gauss() * 0.009, taper: 0.32,
+          })
+        }
+        return values
+      },
+    },
+    { ...paper.layers[1], render: (size) => paper.layers[1].render(size).map((v) => v * 0.58) },
+    { ...xuan.layers[2], render: (size) => xuan.layers[2].render(size).map((v) => v + 0.01) },
+  ],
+}
+
 /**
  * The papers, with their layers listed top first (the order of CSS `background-image`). `paper` is the page
  * color the layers are tinted for; `pixels` is a layer's stored side and `size` the side it is drawn at, in
  * CSS px; `step` is the alpha quantization in 1/255 units.
  */
-export const textureSpecs = [paper, xuan, parchment, kraft]
+export const textureSpecs = [paper, xuan, parchment, kraft, mint]
 
 // ---------------------------------------------------------------------------------------------------------
 // Rendering and PNG.

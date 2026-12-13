@@ -93,10 +93,10 @@ describe('paper rulings (T132)', () => {
     expect(vars('white', 'none')['--paper-veil']).toBe('none')
     expect(vars('white', 'grid')['--paper-veil']).toMatch(/^url\("data:image\/svg\+xml,/)
     expect(vars('white', 'dots')['--paper-veil']).not.toBe(vars('white', 'grid')['--paper-veil'])
-    expect(vars('paper', 'grid')['--paper-veil']).toBe(vars('paper', 'none')['--paper-veil'])
-    expect(vars('midnight', 'dots')['--paper-veil']).toMatch(/^url\(/)
+    for (const id of ['paper', 'mint', 'peach', 'linen', 'moon', 'cotton']) expect(vars(id, 'grid')['--paper-veil']).toBe(vars(id, 'none')['--paper-veil'])
+    expect(vars('dark', 'dots')['--paper-veil']).toMatch(/^url\(/)
     // The ink is barely off the paper: under 1.3:1.
-    for (const id of ['white', 'clay', 'mint', 'charcoal', 'pine']) {
+    for (const id of ['white', 'clay', 'dark', 'charcoal', 'dusk']) {
       const ink = /stroke%3D%22(%23[0-9a-f]{6})/i.exec(vars(id, 'grid')['--paper-veil'])![1].replace('%23', '#')
       expect(contrast(ink, readingStyle(id).paper), id).toBeLessThan(1.3)
       expect(contrast(ink, readingStyle(id).paper), id).toBeGreaterThan(1.05)
