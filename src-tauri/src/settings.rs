@@ -39,7 +39,7 @@ fn default_pdf_mode() -> String { "print".into() }
 fn default_page_size() -> String { "a4".into() }
 fn default_page_margin() -> String { "standard".into() }
 /// The reading styles (T62, night styles revised in T74, four added in T123); `src/features/reading/styles.ts` lists the same IDs.
-const STYLE_IDS: &[&str] = &["white", "mist", "contrast", "clay", "paper", "xuan", "parchment", "kraft", "mint", "peach", "linen", "moon", "cotton", "charcoal", "dark", "dusk"];
+pub(crate) const STYLE_IDS: &[&str] = &["white", "mist", "contrast", "clay", "paper", "xuan", "parchment", "kraft", "mint", "peach", "linen", "moon", "cotton", "charcoal", "dark", "dusk"];
 /// Style IDs of earlier versions and their replacements; the same table is `legacyStyleIds` in styles.ts.
 const LEGACY_STYLE_IDS: &[(&str, &str)] = &[("light", "white"), ("blueprint", "white"), ("newsprint", "mist"), ("eink", "mist"), ("butter", "paper"), ("amber", "paper"), ("graphite", "dark"), ("ink", "charcoal"), ("black", "charcoal"), ("gray", "charcoal"), ("slate", "dark"), ("pine", "charcoal"), ("midnight", "dark"), ("wisteria", "cotton")];
 fn is_style(id: &str) -> bool { STYLE_IDS.contains(&id) }
@@ -88,6 +88,16 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self { Self { schema_version: 1, theme: "system".into(), sidebar_width: 230, outline_width: default_outline_width(), ai_width: default_ai_width(), window_width: 1100, window_height: 760, show_file_toolbar: false, editor_width: default_editor_width(), language: default_language(), editor_font_size: 16, editor_line_height: default_editor_line_height(), show_sidebar: default_show_sidebar(), show_outline: false, auto_save: false, auto_save_seconds: default_auto_save_seconds(), restore_session: false, day_theme: "white".into(), night_theme: "dark".into(), cjk_font: default_font(), latin_font: default_font(), code_font: default_font(), code_colors: default_auto(), code_custom_colors: CodeCustomColors::default(), paragraph_spacing: default_paragraph_spacing(), measure: "36".into(), text_align: default_text_align(), first_line_indent: false, table_style: default_table_style(), layout: default_layout(), cjk_emphasis: default_emphasis(), quote_style: default_auto(), paper_pattern: default_paper_pattern(), diagram_style: default_diagram_style(), diagram_line: default_auto(), diagram_curve: default_auto(), diagram_fill: default_auto(), diagram_colors: default_auto(), diagram_custom_colors: Default::default(), diagram_font: default_auto(), texture_strength: default_texture_strength(), latin_layout: default_latin_layout(), image_captions: true, focus_mode: false, image_dimming: true, open_in_reading_mode: true, export_style: default_export_style(), pdf_mode: default_pdf_mode(), page_size: default_page_size(), page_margin: default_page_margin() } }
+}
+impl Settings {
+    pub(crate) fn english(&self) -> bool { self.language == "en-US" }
+    pub(crate) fn page_size(&self) -> &str { &self.page_size }
+    /// The same settings with the page drawn in this style, day and night, for one export (T151).
+    pub(crate) fn in_style(self, id: &str) -> Self { Self { theme: id.into(), export_style: default_export_style(), ..self } }
+}
+/// The settings saved in an app data directory, or the defaults; nothing is created (T151).
+pub(crate) fn saved_in(app_data: &Path) -> Settings {
+    std::fs::canonicalize(app_data).map(|directory| read_at(&directory.join("settings.json"))).unwrap_or_default()
 }
 fn valid(settings: &Settings) -> bool {
     settings.schema_version == 1 && matches!(settings.auto_save_seconds, 15 | 30 | 60 | 120 | 300) && (settings.theme == "system" || is_style(&settings.theme)) && is_style(&settings.day_theme) && is_style(&settings.night_theme) && matches!(settings.editor_width.as_str(), "centered" | "wide") && matches!(settings.language.as_str(), "zh-CN" | "en-US") && matches!(settings.editor_line_height.as_str(), "compact" | "comfortable" | "relaxed") && (13..=22).contains(&settings.editor_font_size) && (170..=520).contains(&settings.sidebar_width) && (180..=520).contains(&settings.outline_width) && (300..=640).contains(&settings.ai_width) && (720..=3000).contains(&settings.window_width) && (520..=2000).contains(&settings.window_height)

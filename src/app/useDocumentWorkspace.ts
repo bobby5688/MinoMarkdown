@@ -1920,18 +1920,10 @@ export function useDocumentWorkspace() {
     takeBusy()
     let snapshotId: string | null = null
     try {
-      // A text or source file has no images and is not Markdown: its own renderer makes the body (T88).
       const plainText = document.kind === 'markdown' ? null : flushSourceText().sourceText
-      const bodyHtml = plainText === null ? undefined : document.kind === 'text' ? await renderTextPreviewAsync(plainText) : await renderCodePreviewAsync(plainText, document.name, delimiter)
       if (plainText === null) snapshotId = await captureSnapshot(false, true)
-      const frozen = plainText === null ? await invoke<SnapshotOut>('read_snapshot', { snapshotId }) : { markdown: '', title: document.name, assets: [] as StagedAsset[], generation: document.id, revision: sessionRef.current.revision }
-      const assets = new Map(await Promise.all(frozen.assets.map(async (asset) => [asset.url, { bytes: await readStaged(asset.staged), mime: asset.mime }] as const)))
-      // The page carries the reading style, typography and only the font subsets its characters need (T59).
-      const { readAppAsset } = await import('../features/export/appAssets')
-      const page = await (await import('./readingPage')).renderReadingPage({
-        source: plainText ?? frozen.markdown, bodyHtml, title: titleOf(frozen.title), images: assets, settings: settingsRef.current, style, script: docScript, mode,
-        readAsset: (path) => readAppAsset(path, (assetPath) => invoke<ArrayBuffer>('read_app_asset', { path: assetPath })),
-      })
+      const frozen = plainText === null ? await invoke<SnapshotOut>('read_snapshot', { snapshotId }) : { markdown: plainText, title: document.name, assets: [] as StagedAsset[], generation: document.id, revision: sessionRef.current.revision }
+      const page = await (await import('./exportPage')).renderDocumentPage({ kind: document.kind, name: frozen.title, source: frozen.markdown, assets: frozen.assets, delimiter, settings: settingsRef.current, style, script: docScript, mode })
       const { html, omittedHtml, failedDiagrams } = page
       const omitted = `${omittedHtml ? `；${omittedHtml} 处原始 HTML 未输出` : ''}${failedDiagrams ? `；${failedDiagrams} 张图表无法渲染，已保留代码` : ''}${page.fontFallback ? '；字体未能内嵌，已改用系统字体' : ''}`
       if (mode === 'html') {
@@ -1968,14 +1960,8 @@ export function useDocumentWorkspace() {
       const held: PendingAsset[] = document.mode === 'visual' ? await instance!.pendingAssets() : Array.from(document.recoveredAssets, ([url, asset]) => ({ url, ...asset }))
       ;({ assets, diskAssets } = snapshotResources(await imageUrlsInAsync(markdown), new Map(held.map((asset) => [asset.url, asset])), Boolean(document.token)))
       if (forPage && document.token) {
-        // A Markdown export copies only PNG, JPEG, GIF and WebP; a page also shows SVG files and raw HTML images.
-        const isSvg = (asset: { relative: string }) => /\.svg$/i.test(asset.relative)
-        pageImages = diskAssets.filter(isSvg)
-        diskAssets = diskAssets.filter((asset) => !isSvg(asset))
-        const known = new Set(diskAssets.map((asset) => asset.url))
-        for (const file of await htmlImageFilesInAsync(markdown)) {
-          if (!known.has(file.url)) { known.add(file.url); pageImages.push(file) }
-        }
+        const { pageImageFiles } = await import('../features/export/pageImages')
+        ;({ diskAssets, pageImages } = pageImageFiles(diskAssets, await htmlImageFilesInAsync(markdown)))
       }
     }
     return invoke<string>('create_snapshot', { markdown, title: document.name, assets: await stageAssets(assets), diskAssets, pageImages, token: document.token || null, generation: document.id, revision })

@@ -19,7 +19,7 @@ use tauri::{AppHandle, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 /// The rendered page carries its fonts and images, like an HTML export, and may be as large.
-pub(crate) const MAX_PAGE_BYTES: usize = 100 * 1024 * 1024;
+const MAX_PAGE_BYTES: usize = 100 * 1024 * 1024;
 /// Loading the page and printing it to a file; a print panel waits for the user as long as it is open.
 /// These count from the moment printing starts; loading the page before it has its own, shorter limit.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(180);
@@ -53,7 +53,7 @@ pub(crate) fn suggested_name(title: &str) -> String {
     format!("{}.pdf", if stem.is_empty() { "Untitled" } else { stem })
 }
 
-fn check_page(html: &str) -> Result<(), String> {
+pub(crate) fn check_page(html: &str) -> Result<(), String> {
     if html.len() > MAX_PAGE_BYTES { return Err("EXPORT_TOO_LARGE".into()); }
     Ok(())
 }
@@ -83,9 +83,10 @@ pub async fn export_pdf(app: AppHandle, window: WebviewWindow, html: String, tit
 }
 
 fn export_pdf_blocking(app: &AppHandle, window: &WebviewWindow, html: String, title: &str, paper: &str, page_size: &str) -> Result<Option<String>, String> {
+    // Refused before the user is asked where to save; `render` checks again for its other caller.
     check_page(&html)?;
-    let color = paper_color(paper)?;
-    let size = paper_size(page_size)?;
+    paper_color(paper)?;
+    paper_size(page_size)?;
     let selected = app.dialog().file().add_filter("PDF", &["pdf"]).set_file_name(suggested_name(title)).set_parent(window).blocking_save_file();
     let Some(selected) = selected else { return Ok(None); };
     let path = selected.into_path().map_err(|_| "INVALID_PATH")?;
@@ -96,7 +97,17 @@ fn export_pdf_blocking(app: &AppHandle, window: &WebviewWindow, html: String, ti
     let path = parent.join(path.file_name().ok_or("INVALID_PATH")?);
     // The save panel has already asked whether to replace an existing file.
     if fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file()) { return Err("INVALID_PATH".into()); }
+    let bytes = render(app, html, title, paper, page_size)?;
+    crate::fs::write_chosen_file(&path, bytes, crate::fs::CHOSEN_FILE_TIMEOUT)?;
+    Ok(Some(path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()))
+}
 
+/// The page as a PDF file with the paper color under every page: what the save panel's export and `mino export`
+/// (T153) write. It waits for the main thread to print, so it must not run there.
+pub(crate) fn render(app: &AppHandle, html: String, title: &str, paper: &str, page_size: &str) -> Result<Vec<u8>, String> {
+    check_page(&html)?;
+    let color = paper_color(paper)?;
+    let size = paper_size(page_size)?;
     let work = WorkDir::new()?;
     let printed = work.0.join("printed.pdf");
     let painted = work.0.join("painted.pdf");
@@ -106,8 +117,7 @@ fn export_pdf_blocking(app: &AppHandle, window: &WebviewWindow, html: String, ti
     mac::paint_paper(&printed, &painted, color)?;
     let bytes = fs::read(&painted).map_err(|_| "IO_ERROR")?;
     if bytes.len() < 8 || !bytes.starts_with(b"%PDF") { return Err("EXPORT_FAILED".into()); }
-    crate::fs::write_chosen_file(&path, bytes, crate::fs::CHOSEN_FILE_TIMEOUT)?;
-    Ok(Some(path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()))
+    Ok(bytes)
 }
 
 /// Shows the system print panel for the page. Returns whether it was printed (false when canceled).

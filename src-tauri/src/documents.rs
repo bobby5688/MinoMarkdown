@@ -250,13 +250,13 @@ pub(crate) fn grants_within(store: &DocumentStore, path: &Path) -> Result<Vec<St
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenDocument {
-    token: String,
-    name: String,
-    markdown: String,
+    pub(crate) token: String,
+    pub(crate) name: String,
+    pub(crate) markdown: String,
     revision: String,
     asset_key: String,
     /// `markdown`, `text`, `code` or `pdf`. A PDF has no text here; its bytes are read in ranges.
-    kind: &'static str,
+    pub(crate) kind: &'static str,
     encoding: String,
     size: u64,
 }
@@ -1089,7 +1089,7 @@ fn read_asset_from_directory(parent: &Path, parts: &[&str]) -> Result<Vec<u8>, S
 #[tauri::command]
 pub async fn export_html(app: AppHandle, window: WebviewWindow, html: String) -> Result<Option<String>, String> {
     crate::require_workspace_window(&window)?;
-    if html.len() > crate::pdf_export::MAX_PAGE_BYTES { return Err("EXPORT_TOO_LARGE".into()); }
+    crate::pdf_export::check_page(&html)?;
     let selected = app.dialog().file().add_filter("HTML", &["html"]).blocking_save_file();
     let Some(selected) = selected else { return Ok(None); };
     let path = selected.into_path().map_err(|_| "INVALID_PATH")?;

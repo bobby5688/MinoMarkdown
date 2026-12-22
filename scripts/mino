@@ -1,0 +1,11 @@
+#!/bin/sh
+# The `mino` command (T154): runs the Mino.app this file is in, also when started through a link in a PATH folder.
+self=$0
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case $target in /*) self=$target ;; *) self=$(dirname "$self")/$target ;; esac
+done
+contents=$(CDPATH= cd -- "$(dirname -- "$self")/../.." && pwd -P) || exit 1
+# Without arguments the executable would start the app itself; a command without arguments shows its usage.
+[ $# -gt 0 ] || set -- --help
+exec "$contents/MacOS/mino-markdown" "$@"

@@ -13,5 +13,8 @@ installReadingStyles()
 const SettingsWindow = lazy(() => import('./app/SettingsWindow').then((module) => ({ default: module.SettingsWindow })))
 
 // The settings window (T113) loads the same page and shows the settings alone.
-const settingsWindow = isTauri() && getCurrentWindow().label === SETTINGS_WINDOW
-createRoot(document.getElementById('root')!).render(settingsWindow ? <Suspense fallback={null}><SettingsWindow /></Suspense> : <App />)
+const label = isTauri() ? getCurrentWindow().label : ''
+const settingsWindow = label === SETTINGS_WINDOW
+// `mino export` draws a page in a window that is never shown (T150; the label is EXPORT_WINDOW in cli.rs).
+if (label === 'export') void import('./app/exportRunner').then((module) => module.runExport())
+else createRoot(document.getElementById('root')!).render(settingsWindow ? <Suspense fallback={null}><SettingsWindow /></Suspense> : <App />)

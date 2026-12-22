@@ -69,6 +69,18 @@ Mermaid 代码块直接画成图，有八种画法：纸面、架构、彩笔、
 - 导出 PDF：整页铺满导出风格的底色（包括夜间风格），文字可选中、链接可点击。导出风格在设置中选择“当前风格”或“简洁白底”。
 - 打印（`⌘P`）走系统打印面板，默认“打印友好”（白底省墨），也可在设置里改为与屏幕一致。
 
+**命令行导出**
+
+```sh
+/Applications/Mino.app/Contents/Resources/bin/mino export 笔记.md --to pdf
+mino export 笔记.md --to html --style kraft -o 输出.html
+```
+
+- 把一个 Markdown、纯文本或源代码文件导出成 PDF 或 HTML，与在窗口里导出的是同一个页面，用 Mino 当前的设置；`--style` 只换这一次的风格。没有窗口，不进 Dock，不联网，Mino 开着时也能用。
+- 省略 `-o` 时写在源文件旁边；文件已存在时加 `--force` 才覆盖。只读磁盘上已保存的内容，图片只用文档所在文件夹里的本地图片。
+- 成功时打印输出文件的路径，退出码 0；失败是 1，命令写错是 2。`mino --help` 列出全部选项和风格。
+- 想直接敲 `mino`，链接一次即可（目录换成你 `PATH` 里的）：`ln -s /Applications/Mino.app/Contents/Resources/bin/mino /opt/homebrew/bin/mino`
+
 **AI 助手（可选，默认关闭）**
 - 对全文：摘要、要点、关键概念、背景解读，或自由提问。
 - 对选中文字：解释、翻译、改写、续写。

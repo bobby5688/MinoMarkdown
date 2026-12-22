@@ -96,36 +96,49 @@ fn export_at(snapshot: &Snapshot, target: &Path, text_only: bool, backups: &Docu
     Ok(ExportResult { name: target.file_name().ok_or("INVALID_PATH")?.to_string_lossy().into_owned(), sha256, assets: assets_out, generation: snapshot.generation, revision: snapshot.revision })
 }
 
+fn check_counts(assets: usize, page_images: usize) -> Result<(), String> {
+    if assets > MAX_ASSETS || page_images > MAX_ASSETS { Err("SNAPSHOT_TOO_LARGE".into()) } else { Ok(()) }
+}
+
+/// The images a page of the document needs, read from disk under its grant: those the Markdown shows, which must all be
+/// there, and those only an exported page shows. `held` is what the caller already holds of the byte budget. A failure
+/// names the image it is about. Used by a window's snapshot and by `mino export` (T151).
+#[allow(clippy::type_complexity)]
+pub(crate) fn document_images(documents: &DocumentStore, token: Option<&str>, roots: &[std::path::PathBuf], held: usize, disk_assets: Vec<DiskAsset>, page_images: Vec<DiskAsset>) -> Result<(Vec<SnapshotAsset>, Vec<SnapshotAsset>), (String, Option<String>)> {
+    check_counts(disk_assets.len(), page_images.len()).map_err(|code| (code, None))?;
+    let mut total = held;
+    let mut assets = Vec::with_capacity(disk_assets.len());
+    for DiskAsset { url, relative } in disk_assets {
+        if total > MAX_TOTAL_ASSETS { return Err(("SNAPSHOT_TOO_LARGE".into(), None)); }
+        let read = token.zip(asset_mime(&relative)).and_then(|(token, mime)| Some((read_granted_asset(documents, token, &relative, roots).ok()?, mime)));
+        let Some((bytes, mime)) = read else { return Err(("EXPORT_RESOURCE_MISSING".into(), Some(url))) };
+        total += bytes.len();
+        assets.push(SnapshotAsset { bytes, url, mime: mime.into() });
+    }
+    // Images only an exported page shows (raw HTML `<img>`, SVG). One that is missing or not an image type shows its
+    // alt text in the page instead of stopping the export.
+    let pages = page_images.into_iter().filter_map(|image| {
+        if total > MAX_TOTAL_ASSETS { return None; }
+        let mime = display_mime(&image.relative)?;
+        let bytes = read_granted_asset(documents, token?, &image.relative, roots).ok()?;
+        total += bytes.len();
+        Some(SnapshotAsset { bytes, url: image.url, mime: mime.into() })
+    }).collect();
+    Ok((assets, pages))
+}
+
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn create_snapshot(window: WebviewWindow, store: State<'_, SnapshotStore>, documents: State<'_, DocumentStore>, workspaces: State<'_, crate::workspace::WorkspaceStore>, staging: State<'_, StagingStore>, markdown: String, title: String, assets: Vec<StagedAsset>, disk_assets: Vec<DiskAsset>, page_images: Option<Vec<DiskAsset>>, token: Option<String>, generation: u64, revision: u64) -> Result<String, String> {
     crate::require_workspace_window(&window)?;
     // Counts are checked before anything is read, and reading stops at the byte budget, so a document with
     // hundreds of images fails at once instead of after reading them all.
-    if assets.len() + disk_assets.len() > MAX_ASSETS || page_images.as_ref().is_some_and(|list| list.len() > MAX_ASSETS) { return Err("SNAPSHOT_TOO_LARGE".into()); }
+    let page_images = page_images.unwrap_or_default();
+    check_counts(assets.len() + disk_assets.len(), page_images.len())?;
     let mut assets = staging.take_all(assets)?;
-    let roots = workspaces.roots();
-    let mut total: usize = assets.iter().map(|asset| asset.bytes.len()).sum();
-    for asset in disk_assets {
-        if total > MAX_TOTAL_ASSETS { return Err("SNAPSHOT_TOO_LARGE".into()); }
-        let token = token.as_deref().ok_or("EXPORT_RESOURCE_MISSING")?;
-        let mime = asset_mime(&asset.relative).ok_or("EXPORT_RESOURCE_MISSING")?;
-        let bytes = read_granted_asset(&documents, token, &asset.relative, &roots).map_err(|_| "EXPORT_RESOURCE_MISSING")?;
-        total += bytes.len();
-        assets.push(SnapshotAsset { bytes, url: asset.url, mime: mime.into() });
-    }
-    // Images only an exported page shows (raw HTML `<img>`, SVG). One that is missing or not an image type shows its
-    // alt text in the page instead of stopping the export.
-    let page_images = match (&token, page_images) {
-        (Some(token), Some(list)) => list.into_iter().filter_map(|image| {
-            if total > MAX_TOTAL_ASSETS { return None; }
-            let mime = display_mime(&image.relative)?;
-            let bytes = read_granted_asset(&documents, token, &image.relative, &roots).ok()?;
-            total += bytes.len();
-            Some(SnapshotAsset { bytes, url: image.url, mime: mime.into() })
-        }).collect(),
-        _ => Vec::new(),
-    };
+    let held = assets.iter().map(|asset| asset.bytes.len()).sum();
+    let (disk, page_images) = document_images(&documents, token.as_deref(), &workspaces.roots(), held, disk_assets, page_images).map_err(|(code, _)| code)?;
+    assets.extend(disk);
     register_with_pages(&store, markdown, title, assets, page_images, generation, revision)
 }
 #[tauri::command]

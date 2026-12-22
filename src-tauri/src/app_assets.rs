@@ -31,7 +31,7 @@ pub(crate) fn bundled<R: tauri::Runtime>(app: &AppHandle<R>, path: &str) -> Opti
 
 #[tauri::command(async)]
 pub fn read_app_asset(app: AppHandle, window: WebviewWindow, path: String) -> Result<Response, String> {
-    crate::require_workspace_window(&window)?;
+    crate::require_page_label(window.label())?;
     if !allowed_path(&path) { return Err("OUT_OF_SCOPE".into()); }
     bundled(&app, &path).map(Response::new).ok_or_else(|| "ASSET_NOT_FOUND".into())
 }

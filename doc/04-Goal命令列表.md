@@ -898,6 +898,54 @@ G01–G29 分别对应 T01–T29，每项命令可独立复制到支持 Goals �
 /goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T149 手机上朗读文档」完成：Mino Reader 朗读 Markdown 与文本（中文默认用 mobile/prepare-speech.sh 准备的 Matcha zh-en 本地声音，经 sherpa-onnx 生成、AudioTrack 播放，出错改用系统声音；其余用安卓系统 TextToSpeech；不用联网声音），原生逐句入队并在句后停顿，前台媒体服务让锁屏后继续读，通知、锁屏与耳机可控制，来电与拔耳机暂停；页面只取正文、按句断开、整理网址日期等读法、高亮并跟随正在读的句子，可选声音、语速与音调；跑全部自动化检查，真机上用 adb 验证并截图，更新文档与进度表。
 ```
 
+## G150–G154 命令行导出
+
+2026-12-23 范围变化（T150–T154，产品方案 §3.38、技术设计 §47）：用户问能否用 MCP 或 CLI 导出 PDF、HTML，选定先做命令行。按顺序执行，每项做完都能单独验收。五项共同遵守：不模拟 Mac 的鼠标键盘；不调用任何 AI；不新增依赖；页面与 PDF 复用现有的 `renderReadingPage` 和 `pdf_export.rs`，不另写一套；检查产生的文件放临时目录并删除；要用户本人做的事记进 doc/12-待确认事项.md，不停下来等。
+
+| Goal | 对应任务 | 依赖 | 目标 |
+| --- | --- | --- | --- |
+| G150 | T150 | T106 | 命令行入口与无窗口运行 |
+| G151 | T151 | T150 | 命令行授权：输入、输出与图片 |
+| G152 | T152 | T151 | 命令行导出 HTML |
+| G153 | T153 | T152 | 命令行导出 PDF |
+| G154 | T154 | T153 | `mino` 命令、打包、端到端检查与文档 |
+
+### G150 命令行入口与无窗口运行
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T150 命令行入口与无窗口运行」完成：新模块 src-tauri/src/cli.rs 解析 export、--to、-o、--style、--force、--help、--version，用法错误退出 2；lib.rs 的 run() 按参数分流，没有参数时仍是原来的应用；导出进程不建 main 窗口、不装菜单、不恢复会话、不启动手机查看，不进 Dock，创建不显示的 export 窗口并加入 capabilities；src/main.tsx 按标签懒加载 src/app/exportRunner.ts，本项只回报 NOT_IMPLEMENTED；加看门狗超时。先实测隐藏窗口里 Mermaid 能否排版，定下隐藏还是放在屏幕外，写回技术设计 §47.1。跑该任务的完成条件，更新 doc/06-开发进度.md。
+```
+
+### G151 命令行授权：输入、输出与图片
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T151 命令行授权：输入、输出与图片」完成：cli::Job 只在 Rust 持有路径，按技术设计 §47.2 检查输入（普通文件、种类、大小、编码）与输出（扩展名、已存在需 --force、不是目录、不等于输入）；cli_job 交给页面源文、图片的暂存引用和套上 --style 的设置，不交路径；从 snapshots.rs 抽出不依赖窗口的取图函数并让窗口导出共用；export 窗口只能调用 cli_job、cli_finish、cli_fail、read_app_asset、read_staged，用 Rust 测试固定名单。跑该任务完成条件里列的全部 Rust 测试与自动化检查，更新 doc/06-开发进度.md。
+```
+
+### G152 命令行导出 HTML
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T152 命令行导出 HTML」完成：把 useDocumentWorkspace.ts 的 exportPage 里由源文、图片、设置得到页面的一段抽成不依赖 hook 的函数，窗口导出与 src/app/exportRunner.ts 共用；exportRunner 走完 cli_job → 渲染 → cli_finish 或 cli_fail；cli_finish 写 HTML、标准输出打印绝对路径、提示写标准错误，失败不留下输出文件；--style 只影响这一次。跑 Vitest、构建检查，再用可执行文件导出 F01–F05 与文本、源代码样本并按该任务的完成条件核对（离线检查、图表已画好、settings.json 不变、Mino 开着时互不影响），更新 doc/06-开发进度.md。
+```
+
+### G153 命令行导出 PDF
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T153 命令行导出 PDF」完成：把 pdf_export.rs 里保存面板之后的部分抽成 render_to，窗口导出与 cli_finish 共用；纸张大小与纸色随设置和风格。跑现有 pdf_export 测试与全部自动化检查，再用可执行文件把 F01–F05 导出为 PDF 并核对：退出 0、以 %PDF 开头、PDFKit 读出的页数大于 0、文字可提取、每页有纸色、两种纸张的页面尺寸相符、进程自己结束且不留临时文件。更新 doc/06-开发进度.md。
+```
+
+### G154 `mino` 命令、打包、端到端检查与文档
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T154 mino 命令、打包、端到端检查与文档」完成：scripts/mino（跟随符号链接找到同一个应用包里的可执行文件）经 bundle.resources 放进 Contents/Resources/bin，manifest 清单加上它；scripts/check-cli-export.mjs 用构建出的应用跑固定样本并清理；README.md、README.en.md 加“命令行导出”，同步 CLAUDE.md、doc/new/ 的产品说明与技术设计、验收 §8AB，技术设计 §47 改成实际做法。跑 ./build.sh 与该任务的完成条件（不运行 install.sh，不往项目目录以外写链接），更新 doc/06-开发进度.md，把仍要用户本人做的项写进 doc/12-待确认事项.md。
+```
+
+### G150–G154 连续执行
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/04-Goal命令列表.md 的 G150–G154 顺序做完命令行导出。先读 CLAUDE.md、产品方案 §3.38、技术设计 §47、开发计划 T150–T154、验收 §8AB、doc/06-开发进度.md 和该列表的通用约束。每轮从进度表里第一个未达计划层级的任务开始，读它的完整命令，做完并跑完成条件，更新进度表，再做下一项，不逐项问我；自测失败最多 3 次，记录后继续。守该节的共同约束；要我本人做的记进 doc/12-待确认事项.md。全部完成后汇报，不提交、不推送。
+```
+
 ## 连续开发总 Goal（逐项读取列表）
 
 此命令只负责开发阶段。每轮读取 G01–G29 的当前任务，依据代码依赖推进；已实现的任务先复核，不重复开发。最终原生验收层级与 Gate 留待集中测试，不能虚报 PASS。单项命令和本总 Goal 共用进度表，不创建嵌套 Goal。

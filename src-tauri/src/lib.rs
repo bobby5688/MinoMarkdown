@@ -20,6 +20,7 @@ mod text_encoding;
 mod positions;
 mod context_menu;
 mod pdf_export;
+mod cli;
 mod default_app;
 // Phone viewing (T140–T142). The settings page of T142 turns it on.
 #[cfg(target_os = "macos")]
@@ -41,6 +42,8 @@ pub(crate) fn require_workspace_label(label: &str) -> Result<(), String> { if is
 /// list fonts and manage the AI configuration, and nothing that touches a file or a document.
 pub(crate) fn is_app_window(label: &str) -> bool { is_workspace_window(label) || label == windows::SETTINGS_WINDOW }
 pub(crate) fn require_app_window(window: &tauri::WebviewWindow) -> Result<(), String> { if is_app_window(window.label()) { Ok(()) } else { Err("OUT_OF_SCOPE".into()) } }
+/// The commands a page needs to be drawn for export: a document window's, or the one of `mino export` (T150).
+pub(crate) fn require_page_label(label: &str) -> Result<(), String> { require_workspace_label(label).or_else(|_| cli::require_export_label(label)) }
 fn focused_workspace(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     app.webview_windows().into_values().find(|window| is_workspace_window(window.label()) && window.is_focused().unwrap_or(false))
         .or_else(|| app.state::<windows::ActiveWindow>().0.lock().ok().and_then(|label| app.get_webview_window(&label)))
@@ -70,6 +73,10 @@ fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    // Started with arguments it is the command `mino export` (T150); Finder, the Dock and `open` pass none.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if cli::requested(&args) { cli::run(&args, context) }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(navigation_guard())
@@ -341,7 +348,7 @@ pub fn run() {
             remote::service::remote_pick_folder, remote::service::remote_share_open_folder, remote::service::remote_unshare_folder,
             remote::service::remote_remove_device, remote::service::remote_set_password, remote::service::remote_set_share_open, remote::service::remote_set_allow_delete,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to build Mino")
         .run(|app, event| {
             #[cfg(target_os = "macos")]

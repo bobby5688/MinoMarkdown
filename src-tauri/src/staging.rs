@@ -66,7 +66,7 @@ pub fn stage_binary(window: WebviewWindow, store: State<'_, StagingStore>, reque
 
 #[tauri::command(async)]
 pub fn read_staged(window: WebviewWindow, store: State<'_, StagingStore>, id: String) -> Result<Response, String> {
-    crate::require_workspace_window(&window)?;
+    crate::require_page_label(window.label())?;
     Ok(Response::new(store.take(&id)?))
 }
 

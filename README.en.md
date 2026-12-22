@@ -71,6 +71,18 @@ A Mermaid code block is drawn as a diagram, in one of eight looks: On the Page, 
 - Export PDF: every page is filled with the paper color of the export style, night styles included; text can be selected and links work. The export style is "current style" or "plain white", chosen in the settings.
 - Print (`⌘P`) uses the system print panel. It is print-friendly (white, to save ink) by default and can be set to match the screen.
 
+**Export from the command line**
+
+```sh
+/Applications/Mino.app/Contents/Resources/bin/mino export notes.md --to pdf
+mino export notes.md --to html --style kraft -o out.html
+```
+
+- Exports one Markdown, text or source file to PDF or HTML: the same page the window exports, in Mino's current settings; `--style` changes the style for that export only. No window, no Dock icon, no network, and it works while Mino is open.
+- Without `-o` the file is written beside the source; an existing file is replaced only with `--force`. It reads what is saved on disk, and only local images in the document's folder.
+- On success it prints the path of the output and exits with 0; a failed export is 1, a wrong command 2. `mino --help` lists every option and style.
+- To type just `mino`, link it once (use a folder in your `PATH`): `ln -s /Applications/Mino.app/Contents/Resources/bin/mino /opt/homebrew/bin/mino`
+
 **AI assistant (optional, off by default)**
 - For the whole document: summary, key points, key concepts, background, or a question of your own.
 - For selected text: explain, translate, rewrite, continue.
