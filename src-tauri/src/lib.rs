@@ -78,7 +78,6 @@ pub fn run() {
             let label = ctx.webview_label().to_owned();
             tauri::async_runtime::spawn_blocking(move || responder.respond(documents::asset_response(&app, &label, request.uri().path())));
         })
-        .manage(documents::DocumentStore::default())
         .manage(staging::StagingStore::default())
         .manage(drafts::DraftClaims::default())
         .manage(workspace::WorkspaceStore::default())
@@ -91,6 +90,7 @@ pub fn run() {
         .manage(ai::AiState::default())
         .manage(remote::service::RemoteService::default())
         .setup(|app| {
+            app.manage(documents::DocumentStore::new(app.path().app_data_dir()?));
             let handle = app.handle();
             windows::show_if_webview_stalls(handle.clone(), "main".into());
             // Listing recent files asks the disk about each of them, and one on a volume that does not answer

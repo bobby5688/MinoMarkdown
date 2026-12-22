@@ -59,7 +59,7 @@ The frontend never supplies arbitrary paths for reading or writing. Rust stores 
 
 ### Saving and images
 
-- `save_document` compares `expected_revision` (a SHA-256 of disk bytes) to detect conflicts, and writes through `src-tauri/src/fs/atomic_write.rs`. That module has `#[cfg(test)]` fault injection that covers failures before commit. Each replaced version is kept as a hidden `.mino-backup-<name>-<hash>.bak` beside the file; after a successful commit only that latest one stays. The app's own records are written with `replace_record`.
+- `save_document` compares `expected_revision` (a SHA-256 of disk bytes) to detect conflicts, then writes through `src-tauri/src/fs/atomic_write.rs`. `fs/document_backups.rs` stages and verifies the previous version in the Tauri app data directory under `backups/<name>-<path SHA-256>.bak`. One copy per path survives a successful save. Leave legacy sibling backups untouched. Only `replace_record` keeps a sibling hard link for the app’s own records.
 - Local images display through the `mino-asset` URI scheme, which rechecks the grant per request. Binary uploads go through `stage_binary` (`staging.rs`), and commands receive staged references rather than bytes.
 - Images added in the editor stay pending in `EditorAdapter` until save. They are then uploaded with the document, written to `assets/` beside it by `fs/asset_directory.rs`, and returned as rewritten relative references.
 - Unsaved edits are debounced into drafts in the app data directory (`drafts.rs`).

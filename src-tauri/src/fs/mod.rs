@@ -2,6 +2,7 @@ pub mod atomic_write;
 pub mod app_data;
 pub mod asset_directory;
 pub mod bounded_file;
+pub mod document_backups;
 
 use sha2::{Digest, Sha256};
 
@@ -171,12 +172,36 @@ pub fn sha256_hex(bytes: &[u8]) -> String { hex(&Sha256::digest(bytes)) }
 
 /// The SHA-256 of everything a reader still has, read in pieces so a large file is never held whole.
 pub fn sha256_of_reader(reader: &mut impl std::io::Read) -> std::io::Result<String> {
+    copy_and_hash(reader, &mut std::io::sink())
+}
+
+/// A saved document's recovery copy must contain the very bytes that passed the revision check.
+fn copy_and_hash(reader: &mut impl std::io::Read, destination: &mut impl std::io::Write) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 256 * 1024];
     loop {
         let count = reader.read(&mut buffer)?;
         if count == 0 { return Ok(hex(&hasher.finalize())); }
+        destination.write_all(&buffer[..count])?;
         hasher.update(&buffer[..count]);
+    }
+}
+
+/// Visit a file, or the regular files inside a folder, when updating records keyed by a path hash.
+/// Keep the walk bounded as for reading positions, and never descend into a symbolic link.
+pub(crate) fn visit_files(path: &std::path::Path, mut visit: impl FnMut(&std::path::Path)) {
+    const LIMIT: usize = 20_000;
+    let mut pending = vec![path.to_path_buf()];
+    for seen in 1..=LIMIT {
+        let Some(path) = pending.pop() else { break };
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                pending.extend(entries.take(LIMIT - seen - pending.len()).flatten().map(|entry| entry.path()));
+            }
+        } else if meta.is_file() {
+            visit(&path);
+        }
     }
 }
 

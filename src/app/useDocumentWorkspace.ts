@@ -23,7 +23,7 @@ import { lineDiff, type DiffLine } from '../features/document/lineDiff'
 import { defaultFindOptions, findInText, replacementFor, type FindMatch, type FindOptions } from '../features/editor/findText'
 import { outlineFromSource, type OutlineItem } from '../features/outline/outline'
 import { localAssetPath, snapshotResources } from '../features/export/snapshot'
-import { translate, translateStatus, translateWith, type Language } from './i18n'
+import { backupFailure, translate, translateStatus, translateWith, type Language } from './i18n'
 import { activeStyle, defaultReadingSettings, documentTypography, layoutScript, lineHeights, opensInReadingMode, pickedStyle, toggledDayNight, type ReadingSettings } from './readingSettings'
 import { dominantScript } from '../features/reading/script'
 import { createWordCounter, sameOutline } from '../features/document/derived'
@@ -173,6 +173,7 @@ function errorCode(error: unknown): string {
 export function errorText(error: unknown): string {
   const code = errorCode(error)
   const messages: Record<string, string> = {
+    BACKUP_FAILED: backupFailure,
     CONFLICT: '磁盘文件已被其他程序修改，请先保留当前内容并重新打开检查。',
     READING_MODE: '阅读模式下不能修改文档，按 ⌘⇧R 开始编辑。',
     COMMIT_UNCERTAIN: '文件可能已写入，但原目录在操作期间发生变化。请先到磁盘确认文件位置，再决定是否重试。',

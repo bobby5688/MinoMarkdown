@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { translate, translateStatus, translateWith } from '../src/app/i18n'
+import { backupFailure, translate, translateStatus, translateWith } from '../src/app/i18n'
 
 describe('interface strings', () => {
   it('fills placeholders after translating a template', () => {
@@ -20,5 +20,14 @@ describe('interface strings', () => {
 
   it('translates the new status messages', () => {
     for (const status of ['编辑器尚未就绪，请稍后再保存', '编辑器尚未就绪，操作已取消，内容没有改变', '已移到废纸篓：a.md；标签页未能关闭']) expect(translateStatus(status, 'en-US')).not.toMatch(/[一-鿿]/)
+  })
+
+  it('explains how to keep editing when Mino cannot write a backup', () => {
+    const message = `保存失败：${backupFailure}`
+    expect(translateStatus(message, 'zh-CN')).toContain('原文件未覆盖')
+    const english = translateStatus(message, 'en-US')
+    expect(english).toContain('The original file is unchanged')
+    expect(english).toContain('save as a new file')
+    expect(english).not.toMatch(/[一-鿿]/)
   })
 })

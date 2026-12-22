@@ -1,4 +1,5 @@
 use crate::{documents::{DocumentStore, asset_mime, display_mime, put_unique, read_granted_asset, validate_image}, staging::{DiskAsset, HeldAsset as SnapshotAsset, StagedAsset, StagingStore}, fs::asset_directory::AssetDirectory, markdown_images};
+use crate::fs::document_backups::DocumentBackups;
 use serde::Serialize;
 use std::{collections::HashMap, fs, path::Path, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}, time::{Duration, Instant}};
 use tauri::{AppHandle, State, WebviewWindow};
@@ -64,7 +65,7 @@ fn snapshot(store: &SnapshotStore, id: &str) -> Result<Arc<Snapshot>, String> {
     if item.created.elapsed() >= Duration::from_secs(30 * 60) { return Err("SNAPSHOT_NOT_FOUND".into()); }
     Ok(item.clone())
 }
-fn export_at(snapshot: &Snapshot, target: &Path, text_only: bool) -> Result<ExportResult, String> {
+fn export_at(snapshot: &Snapshot, target: &Path, text_only: bool, backups: &DocumentBackups) -> Result<ExportResult, String> {
     if target.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("md") && !e.eq_ignore_ascii_case("markdown")) { return Err("UNSUPPORTED_FILE_TYPE".into()); }
     // The save panel has asked about replacing a file there. Anything but a regular file in its place is refused
     // before an image is written; the write itself replaces only a regular file, never through a link.
@@ -91,7 +92,7 @@ fn export_at(snapshot: &Snapshot, target: &Path, text_only: bool) -> Result<Expo
         if let Some(directory) = &directory { directory.verify_location()?; }
         markdown = markdown_images::rewrite_image_urls(&markdown, &replacements)?;
     }
-    let sha256 = crate::documents::commit_chosen(target, markdown.as_bytes())?;
+    let sha256 = crate::documents::commit_chosen(target, markdown.as_bytes(), backups)?;
     Ok(ExportResult { name: target.file_name().ok_or("INVALID_PATH")?.to_string_lossy().into_owned(), sha256, assets: assets_out, generation: snapshot.generation, revision: snapshot.revision })
 }
 
@@ -141,7 +142,7 @@ pub fn read_snapshot(window: WebviewWindow, store: State<'_, SnapshotStore>, sta
     Ok(SnapshotOut { markdown: item.markdown.clone(), title: item.title.clone(), assets, generation: item.generation, revision: item.revision })
 }
 #[tauri::command]
-pub async fn export_snapshot_md(app: AppHandle, window: WebviewWindow, store: State<'_, SnapshotStore>, snapshot_id: String, text_only: bool) -> Result<Option<ExportResult>, String> {
+pub async fn export_snapshot_md(app: AppHandle, window: WebviewWindow, store: State<'_, SnapshotStore>, documents: State<'_, DocumentStore>, snapshot_id: String, text_only: bool) -> Result<Option<ExportResult>, String> {
     crate::require_workspace_window(&window)?;
     let frozen = snapshot(&store, &snapshot_id)?;
     let selected = app.dialog().file().add_filter("Markdown", &["md", "markdown"]).blocking_save_file();
@@ -149,7 +150,7 @@ pub async fn export_snapshot_md(app: AppHandle, window: WebviewWindow, store: St
     let path = selected.into_path().map_err(|_| "INVALID_PATH")?;
     let parent = fs::canonicalize(path.parent().ok_or("INVALID_PATH")?).map_err(|_| "INVALID_PATH")?;
     let target = parent.join(path.file_name().ok_or("INVALID_PATH")?);
-    export_at(&frozen, &target, text_only).map(Some)
+    export_at(&frozen, &target, text_only, &documents.backups).map(Some)
 }
 
 #[cfg(test)]
@@ -157,6 +158,9 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     fn temp() -> PathBuf { crate::fs::test_dir("snapshot") }
+    fn export_at(snapshot: &Snapshot, target: &Path, text_only: bool) -> Result<ExportResult, String> {
+        super::export_at(snapshot, target, text_only, &DocumentBackups::new(target.parent().unwrap().join("app-data")))
+    }
     #[test]
     fn snapshot_is_frozen_and_exported_with_local_image() {
         let store = SnapshotStore::default();
@@ -231,6 +235,9 @@ mod tests {
         fs::write(&target, b"old text").unwrap();
         export_at(&snap, &target, false).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new text");
+        let backups = DocumentBackups::new(dir.join("app-data"));
+        assert_eq!(fs::read(backups.path_for(&target)).unwrap(), b"old text");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         let outside = dir.join("outside.txt");
         fs::write(&outside, b"keep").unwrap();
         let link = dir.join("link.md");

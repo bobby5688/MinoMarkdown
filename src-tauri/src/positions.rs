@@ -7,8 +7,6 @@ use tauri::{AppHandle, State, WebviewWindow};
 /// hash of the path, so the record names no file; only a live document token can read or write an entry.
 const MAX_ENTRIES: usize = 500;
 const MAX_FILE: u64 = 256 * 1024;
-/// How many files and folders a moved folder is walked through to carry reading positions along.
-const RELOCATE_LIMIT: usize = 20_000;
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -90,21 +88,11 @@ pub fn set_reading_position(app: AppHandle, window: WebviewWindow, store: State<
 fn relocate_keys(record: &mut Record, old: &Path, new: &Path) -> bool {
     if record.entries.is_empty() { return false; }
     let mut moved = HashMap::new();
-    let mut pending = vec![new.to_path_buf()];
-    let mut seen = 0usize;
-    while let Some(path) = pending.pop() {
-        seen += 1;
-        if seen > RELOCATE_LIMIT { break; }
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if meta.is_dir() {
-            if let Ok(children) = std::fs::read_dir(&path) { pending.extend(children.flatten().map(|child| child.path())); }
-        } else if meta.is_file() {
-            if let Ok(rest) = path.strip_prefix(new) {
-                let before = if rest.as_os_str().is_empty() { old.to_path_buf() } else { old.join(rest) };
-                moved.insert(key_of(&before), key_of(&path));
-            }
+    crate::fs::visit_files(new, |path| {
+        if let Some(before) = crate::documents::moved_path(path, new, old) {
+            moved.insert(key_of(&before), key_of(path));
         }
-    }
+    });
     let mut changed = false;
     for entry in &mut record.entries {
         if let Some(key) = moved.get(&entry.key) { entry.key = key.clone(); changed = true; }

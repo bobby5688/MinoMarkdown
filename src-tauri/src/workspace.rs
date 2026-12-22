@@ -168,8 +168,6 @@ pub(crate) fn rename_entry_at(source: &Path, new_name: &str, directory: bool) ->
         Ok(())
     })();
     confirmed(checks, &target, &before)?;
-    // A file's backups take its new name, so they stay its own (a change of case alone leaves them as they are).
-    if !directory && !case_only { crate::fs::atomic_write::move_backups(&held, source.file_name().ok_or("INVALID_PATH")?, &held, std::ffi::OsStr::new(new_name)); }
     Ok(target)
 }
 
@@ -208,8 +206,6 @@ fn move_entry_at(source: &Path, target_parent: &Path, directory: bool) -> Result
         Ok(())
     })();
     confirmed(checks, &target, &before)?;
-    // A folder holds its files' backups; a file's own go along with it.
-    if !directory { crate::fs::atomic_write::move_backups(&from_dir, source.file_name().ok_or("INVALID_PATH")?, &to_dir, source.file_name().ok_or("INVALID_PATH")?); }
     Ok(target)
 }
 
@@ -458,8 +454,6 @@ pub(crate) fn move_to_trash(path: &Path) -> Result<(), String> {
     if current.file_type().is_symlink() || before.dev() != current.dev() || before.ino() != current.ino() { return Err("OUT_OF_SCOPE".into()); }
     same_directory(parent, &held)?;
     NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&reference, None).map_err(|_| "TRASH_FAILED")?;
-    // A trashed file's hidden backups beside it would otherwise stay for ever; a folder takes its own along.
-    if before.is_file() { if let Some(name) = path.file_name() { crate::fs::atomic_write::remove_backups(&held, name); } }
     Ok(())
 }
 #[cfg(not(target_os = "macos"))]
@@ -924,9 +918,9 @@ mod tests {
         fs::create_dir(dir.join("box")).unwrap();
         fs::write(dir.join("assets/own.png"), b"own").unwrap();
         fs::write(dir.join("a.md"), "![](assets/own.png)\n").unwrap();
-        crate::fs::atomic_write::commit(&dir.join("a.md"), b"![](assets/own.png)\nv1\n", Some(&crate::fs::sha256_hex(b"![](assets/own.png)\n"))).unwrap();
+        let documents = DocumentStore::new(dir.join(".app-data"));
+        crate::fs::atomic_write::commit(&dir.join("a.md"), b"![](assets/own.png)\nv1\n", Some(&crate::fs::sha256_hex(b"![](assets/own.png)\n")), &documents.backups).unwrap();
         let store = WorkspaceStore::default();
-        let documents = DocumentStore::default();
         let root = register_workspace(&store, dir.clone(), "main").unwrap();
         list_at(&store, &root.token, 0).unwrap();
         let token_of = |path: &Path| store.0.lock().unwrap().iter().find(|(_, item)| item.path == path).map(|(token, _)| token.clone()).unwrap();
@@ -938,13 +932,15 @@ mod tests {
         assert_eq!(grants_within(&documents, &dir.join("box/a.md")).unwrap().len(), 1);
         assert!(grants_within(&documents, &dir.join("a.md")).unwrap().is_empty());
         assert_eq!(fs::read(dir.join("box/assets/own.png")).unwrap(), b"own");
-        let backup = |folder: &Path, name: &str| folder.join(format!(".mino-backup-{name}-{}.bak", &crate::fs::sha256_hex(b"![](assets/own.png)\n")[..16]));
-        assert!(backup(&dir.join("box"), "a.md").is_file() && !backup(&dir, "a.md").exists());
+        let backup = |path: &str| documents.backups.path_for(&dir.join(path));
+        assert!(backup("box/a.md").is_file() && !backup("a.md").exists());
         UNCERTAIN_AFTER_RENAME.with(|flag| flag.set(true));
-        let renamed = rename_entry_at(&dir.join("box/a.md"), "b.md", false);
+        let renamed = rename_entry(&store, &documents, token_of(&dir.join("box/a.md")), "b.md".into());
         UNCERTAIN_AFTER_RENAME.with(|flag| flag.set(false));
-        assert_eq!(renamed.unwrap(), dir.join("box/b.md"));
-        assert!(backup(&dir.join("box"), "b.md").is_file() && !backup(&dir.join("box"), "a.md").exists());
+        assert_eq!(renamed.unwrap().2, dir.join("box/b.md"));
+        assert_eq!(fs::read(backup("box/b.md")).unwrap(), b"![](assets/own.png)\n");
+        assert!(!backup("box/a.md").exists());
+        assert_eq!(fs::read_dir(dir.join("box")).unwrap().count(), 2, "only the document and assets");
         fs::remove_dir_all(dir).unwrap();
     }
 

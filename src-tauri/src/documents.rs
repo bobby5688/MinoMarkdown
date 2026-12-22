@@ -10,7 +10,7 @@ use std::{
 };
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
-use crate::fs::atomic_write;
+use crate::fs::{atomic_write, document_backups::DocumentBackups};
 use crate::fs::asset_directory::{AssetDirectory, PutResult};
 use crate::markdown_images;
 use crate::staging::{HeldAsset, StagedAsset, StagingStore};
@@ -65,17 +65,24 @@ fn random_key() -> Result<String, String> {
 
 fn stamp_of(path: &Path) -> Option<FileStamp> { fs::symlink_metadata(path).ok().map(|meta| FileStamp::of(&meta)) }
 
-#[derive(Default)]
-pub struct DocumentStore(Mutex<HashMap<String, Grant>>);
+#[cfg_attr(test, derive(Default))]
+pub struct DocumentStore {
+    grants: Mutex<HashMap<String, Grant>>,
+    pub(crate) backups: DocumentBackups,
+}
 
 impl DocumentStore {
+    pub(crate) fn new(app_data: PathBuf) -> Self {
+        Self { grants: Mutex::default(), backups: DocumentBackups::new(app_data) }
+    }
+
     fn grant(&self, token: &str) -> Result<Grant, String> {
-        self.0.lock().map_err(|_| "IO_ERROR")?.get(token).cloned().ok_or("OUT_OF_SCOPE".into())
+        self.grants.lock().map_err(|_| "IO_ERROR")?.get(token).cloned().ok_or("OUT_OF_SCOPE".into())
     }
 
     /// The files shown in a window now (a grant with a holder), each once, sorted by path.
     pub fn open_paths(&self) -> Vec<PathBuf> {
-        let Ok(grants) = self.0.lock() else { return Vec::new() };
+        let Ok(grants) = self.grants.lock() else { return Vec::new() };
         let mut paths: Vec<PathBuf> = grants.values().filter(|grant| grant.holder.is_some()).map(|grant| grant.path.clone()).collect();
         paths.sort();
         paths.dedup();
@@ -83,7 +90,7 @@ impl DocumentStore {
     }
 
     fn release(&self, token: &str) -> Result<(), String> {
-        self.0.lock().map_err(|_| "IO_ERROR")?.remove(token);
+        self.grants.lock().map_err(|_| "IO_ERROR")?.remove(token);
         Ok(())
     }
 }
@@ -114,7 +121,7 @@ pub enum Claim {
 /// Decides who shows the file behind `token`. A file is open in one tab of one window only: opening it again shows
 /// that tab, in whichever window it is, instead of a second copy whose edits would race the first.
 fn claim(store: &DocumentStore, token: &str, label: &str, alive: impl Fn(&str) -> bool) -> Result<(Claim, Option<(String, String)>), String> {
-    let mut grants = store.0.lock().map_err(|_| "IO_ERROR")?;
+    let mut grants = store.grants.lock().map_err(|_| "IO_ERROR")?;
     let target = grants.get(token).ok_or("OUT_OF_SCOPE")?.path.clone();
     let shown = grants.iter()
         .filter(|(other, grant)| other.as_str() != token && grant.holder.as_deref().is_some_and(|holder| holder == label || alive(holder)))
@@ -148,19 +155,19 @@ pub fn claim_document(app: AppHandle, window: WebviewWindow, store: State<'_, Do
 
 /// Gives the tab of `token` to window `label`, for a tab moved to a new window.
 pub(crate) fn hand_over(store: &DocumentStore, token: &str, label: &str) -> Result<(), String> {
-    if let Some(grant) = store.0.lock().map_err(|_| "IO_ERROR")?.get_mut(token) { grant.holder = Some(label.to_owned()); }
+    if let Some(grant) = store.grants.lock().map_err(|_| "IO_ERROR")?.get_mut(token) { grant.holder = Some(label.to_owned()); }
     Ok(())
 }
 
 /// Ends every grant a window's tabs held, when the window is gone.
 pub(crate) fn release_window(store: &DocumentStore, label: &str) {
-    if let Ok(mut grants) = store.0.lock() { grants.retain(|_, grant| grant.holder.as_deref() != Some(label)); }
+    if let Ok(mut grants) = store.grants.lock() { grants.retain(|_, grant| grant.holder.as_deref() != Some(label)); }
 }
 
 /// Refuses to write over a file a tab shows, in this window or another: the tab would then hold a file changed under
 /// it, and the file would be open in two places.
 fn not_shown(store: &DocumentStore, path: &Path) -> Result<(), String> {
-    let grants = store.0.lock().map_err(|_| "IO_ERROR")?;
+    let grants = store.grants.lock().map_err(|_| "IO_ERROR")?;
     if grants.values().any(|grant| grant.holder.is_some() && same_file(&grant.path, path)) { return Err("FILE_OPEN_ELSEWHERE".into()); }
     Ok(())
 }
@@ -168,7 +175,7 @@ fn not_shown(store: &DocumentStore, path: &Path) -> Result<(), String> {
 /// Refuses to touch `path` while a file at or inside it is open in another window: removing it would end that
 /// window's grant and leave its unsaved edits with nowhere to go.
 pub(crate) fn not_open_elsewhere(store: &DocumentStore, path: &Path, label: &str) -> Result<(), String> {
-    let grants = store.0.lock().map_err(|_| "IO_ERROR")?;
+    let grants = store.grants.lock().map_err(|_| "IO_ERROR")?;
     if grants.values().any(|grant| grant.path.starts_with(path) && grant.holder.as_deref().is_some_and(|holder| holder != label)) { return Err("OPEN_ELSEWHERE".into()); }
     Ok(())
 }
@@ -197,9 +204,12 @@ pub(crate) static PATHS: std::sync::RwLock<()> = std::sync::RwLock::new(());
 /// they are updated, so a disk check or a read of an open document never sees the file missing in between.
 pub(crate) fn relocating(store: &DocumentStore, old: &Path, change: impl FnOnce() -> Result<PathBuf, String>) -> Result<PathBuf, String> {
     let _paths = PATHS.write().map_err(|_| "IO_ERROR")?;
-    let mut grants = store.0.lock().map_err(|_| "IO_ERROR")?;
+    let mut grants = store.grants.lock().map_err(|_| "IO_ERROR")?;
     let new = change()?;
     for grant in grants.values_mut() { if let Some(moved) = moved_path(&grant.path, old, &new) { grant.path = moved; } }
+    drop(grants);
+    #[cfg(target_os = "macos")]
+    store.backups.relocate(old, &new);
     Ok(new)
 }
 
@@ -214,27 +224,27 @@ pub(crate) fn granted_file(store: &DocumentStore, token: &str) -> Result<PathBuf
 pub(crate) fn removing(store: &DocumentStore, path: &Path, label: &str, change: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let _paths = PATHS.write().map_err(|_| "IO_ERROR")?;
     not_open_elsewhere(store, path, label)?;
-    change()?;
+    store.backups.trash(path, change)?;
     forget_grants(store, path)
 }
 
 /// Removes `path` with `change` for a phone (T148), open in a window or not, while no save runs. The grants stay:
 /// each window closes its tab when told (`remote-trashed`), which ends the tab's grant, or keeps it when it holds
 /// unsaved edits, which the Trash would not have.
-pub(crate) fn removing_for_phone(change: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn removing_for_phone(store: &DocumentStore, path: &Path, change: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let _paths = PATHS.write().map_err(|_| "IO_ERROR")?;
-    change()
+    store.backups.trash(path, change)
 }
 
 /// Ends the grants of `path` and, when it is a folder, of every file inside it.
 pub(crate) fn forget_grants(store: &DocumentStore, path: &Path) -> Result<(), String> {
-    store.0.lock().map_err(|_| "IO_ERROR")?.retain(|_, grant| !grant.path.starts_with(path));
+    store.grants.lock().map_err(|_| "IO_ERROR")?.retain(|_, grant| !grant.path.starts_with(path));
     Ok(())
 }
 
 /// The document tokens granted for `path` or for a file inside it: the tabs a folder's removal affects.
 pub(crate) fn grants_within(store: &DocumentStore, path: &Path) -> Result<Vec<String>, String> {
-    Ok(store.0.lock().map_err(|_| "IO_ERROR")?.iter().filter(|(_, grant)| grant.path.starts_with(path)).map(|(token, _)| token.clone()).collect())
+    Ok(store.grants.lock().map_err(|_| "IO_ERROR")?.iter().filter(|(_, grant)| grant.path.starts_with(path)).map(|(token, _)| token.clone()).collect())
 }
 
 #[derive(Serialize)]
@@ -347,7 +357,14 @@ fn open_no_follow(path: &Path) -> Result<fs::File, String> {
 /// Writes a file at a path the user just chose in a save panel. The panel has already asked whether to replace a
 /// file of that name, so a regular file there is replaced, atomically and keeping its backup, as a save would; a
 /// link or a folder in its place is refused. A file that changes between the check and the write is a `CONFLICT`.
-pub(crate) fn commit_chosen(path: &Path, bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn commit_chosen(path: &Path, bytes: &[u8], backups: &DocumentBackups) -> Result<String, String> {
+    // Markdown exports and notes also share the document's one recovery slot with ordinary saves.
+    let _paths = PATHS.read().map_err(|_| "IO_ERROR")?;
+    let _write_guard = SAVE_LOCK.lock().map_err(|_| "IO_ERROR")?;
+    commit_chosen_locked(path, bytes, backups)
+}
+
+fn commit_chosen_locked(path: &Path, bytes: &[u8], backups: &DocumentBackups) -> Result<String, String> {
     let existing = match open_no_follow(path) {
         Ok(file) => {
             if !file.metadata().map_err(|_| "IO_ERROR")?.is_file() { return Err("TARGET_EXISTS".into()); }
@@ -356,7 +373,7 @@ pub(crate) fn commit_chosen(path: &Path, bytes: &[u8]) -> Result<String, String>
         Err(code) if code == "NOT_FOUND" => None,
         Err(_) => return Err("TARGET_EXISTS".into()),
     };
-    atomic_write::commit(path, bytes, existing.as_deref())
+    atomic_write::commit(path, bytes, existing.as_deref(), backups)
 }
 
 /// SHA-256 of a file read in pieces, with its length and its first bytes. A file longer than `limit` is refused.
@@ -421,7 +438,7 @@ pub(crate) fn open_granted_path(store: &DocumentStore, path: &Path) -> Result<Op
     let loaded = read_document(path)?;
     let token = format!("doc-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
     let asset_key = random_key()?;
-    store.0.lock().map_err(|_| "IO_ERROR")?.insert(token.clone(), Grant { holder: None, observed: None, path: path.to_path_buf(), revision: loaded.revision.clone(), stamp: loaded.stamp, asset_key: asset_key.clone(), kind: loaded.kind, encoding: loaded.encoding });
+    store.grants.lock().map_err(|_| "IO_ERROR")?.insert(token.clone(), Grant { holder: None, observed: None, path: path.to_path_buf(), revision: loaded.revision.clone(), stamp: loaded.stamp, asset_key: asset_key.clone(), kind: loaded.kind, encoding: loaded.encoding });
     Ok(opened(token, path, loaded, asset_key))
 }
 
@@ -532,14 +549,14 @@ pub fn check_document_revision(window: WebviewWindow, store: State<'_, DocumentS
     let (status, stamp) = disk_status(&grant)?;
     // A touched-but-identical file must not be re-hashed on every poll.
     if status.kind == "same" && stamp != grant.stamp {
-        if let Some(current) = store.0.lock().map_err(|_| "IO_ERROR")?.get_mut(&token) {
+        if let Some(current) = store.grants.lock().map_err(|_| "IO_ERROR")?.get_mut(&token) {
             if current.revision == grant.revision { current.stamp = stamp; }
         }
     }
     // Nor a changed one. This only answers the next poll; a save still reads and compares the file itself.
     let seen = match (status.kind, &status.revision, stamp) { ("changed", Some(revision), Some(stamp)) => Some((stamp, revision.clone())), _ => None };
     if seen != grant.observed {
-        if let Some(current) = store.0.lock().map_err(|_| "IO_ERROR")?.get_mut(&token) {
+        if let Some(current) = store.grants.lock().map_err(|_| "IO_ERROR")?.get_mut(&token) {
             if current.revision == grant.revision { current.observed = seen; }
         }
     }
@@ -588,7 +605,7 @@ pub fn reload_document(window: WebviewWindow, store: State<'_, DocumentStore>, t
     let _paths = PATHS.read().map_err(|_| "IO_ERROR")?;
     let grant = store.grant(&token)?;
     let loaded = read_document(&grant.path)?;
-    let mut grants = store.0.lock().map_err(|_| "IO_ERROR")?;
+    let mut grants = store.grants.lock().map_err(|_| "IO_ERROR")?;
     let current = grants.get_mut(&token).ok_or("OUT_OF_SCOPE")?;
     if current.path != grant.path { return Err("STALE_OPERATION".into()); }
     *current = Grant { holder: current.holder.take(), observed: None, path: grant.path.clone(), revision: loaded.revision.clone(), stamp: loaded.stamp, asset_key: grant.asset_key.clone(), kind: loaded.kind, encoding: loaded.encoding };
@@ -722,7 +739,7 @@ impl CarriedAssets {
 
 /// Whether a document other than the one now at `except` is open, in any window, at or below `folder`.
 fn open_within(store: &DocumentStore, folder: &Path, except: &Path) -> Result<bool, String> {
-    Ok(store.0.lock().map_err(|_| "IO_ERROR")?.values().any(|grant| grant.path.starts_with(folder) && grant.path != except))
+    Ok(store.grants.lock().map_err(|_| "IO_ERROR")?.values().any(|grant| grant.path.starts_with(folder) && grant.path != except))
 }
 
 /// Which of `names` (images in `folder/assets/`) a document at or below `folder`, other than `skip`, may still use,
@@ -780,6 +797,7 @@ struct WrittenCopy { path: PathBuf, kind: DocumentKind, encoding: TextEncoding, 
 /// "keep my version as a copy" share. `None` when the panel was cancelled. Writes are serialized with saves.
 fn choose_and_write_copy(app: &AppHandle, store: &DocumentStore, grant: &Grant, extensions: &[&str], markdown: String, assets: Vec<HeldAsset>, force_utf8: Option<bool>) -> Result<Option<WrittenCopy>, String> {
     let Some(selected) = save_dialog(app, grant.kind, Some(&grant.path), extensions).blocking_save_file() else { return Ok(None); };
+    let _paths = PATHS.read().map_err(|_| "IO_ERROR")?;
     let selected = selected.into_path().map_err(|_| "INVALID_PATH")?;
     let kind = target_kind(&selected, grant.kind)?;
     let parent = fs::canonicalize(selected.parent().ok_or("INVALID_PATH")?).map_err(|_| "INVALID_PATH")?;
@@ -793,7 +811,7 @@ fn choose_and_write_copy(app: &AppHandle, store: &DocumentStore, grant: &Grant, 
     let _write_guard = SAVE_LOCK.lock().map_err(|_| "IO_ERROR")?;
     let (copied_markdown, asset_relocations) = if grant.kind == DocumentKind::Markdown { copy_assets_for_copy(&grant.path, &path, &markdown)? } else { (markdown, HashMap::new()) };
     let (persisted, asset_paths) = save_assets(kind, &parent, &copied_markdown, assets)?;
-    let revision = commit_chosen(&path, &text_encoding::encode(&persisted, encoding)?)?;
+    let revision = commit_chosen_locked(&path, &text_encoding::encode(&persisted, encoding)?, &store.backups)?;
     Ok(Some(WrittenCopy { path, kind, encoding, revision, persisted, asset_paths, asset_relocations }))
 }
 
@@ -820,7 +838,7 @@ pub async fn save_as_document(app: AppHandle, window: WebviewWindow, store: Stat
     let Some(WrittenCopy { path, kind, encoding, revision, persisted, asset_paths, asset_relocations }) = choose_and_write_copy(&app, &store, &grant, &["md", "markdown"], markdown, assets, force_utf8)? else { return Ok(None); };
     let new_token = format!("doc-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
     let asset_key = random_key()?;
-    let mut grants = store.0.lock().map_err(|_| "IO_ERROR")?;
+    let mut grants = store.grants.lock().map_err(|_| "IO_ERROR")?;
     // The tab now shows the copy; the old name stays granted until the tab lets it go, but no longer as shown.
     let holder = grants.get_mut(&token).and_then(|old| old.holder.take()).or_else(|| Some(window.label().to_owned()));
     grants.insert(new_token.clone(), Grant { holder, observed: None, stamp: None, path: path.clone(), revision: revision.clone(), asset_key: asset_key.clone(), kind, encoding });
@@ -893,15 +911,13 @@ pub async fn save_document(
     let assets = staging.take_all(assets)?;
     if markdown.len() as u64 > MAX_DOCUMENT { return Err("DOCUMENT_TOO_LARGE".into()); }
     // A rename, move or removal in the sidebar waits for this save, and this save waits for it, so the file is
-    // never written back to the place it just left (T109). Saving a new file shows a panel first and takes no lock.
-    let _paths = match token { Some(_) => Some(PATHS.read().map_err(|_| "IO_ERROR")?), None => None };
-    let grant = match token.as_ref() {
-        Some(id) => Some(store.grant(id)?),
-        None => None,
-    };
-    let path = if let Some(grant) = &grant {
+    // never written back to the place it just left (T109). Don't lock while a save panel is on screen.
+    let _paths;
+    let (path, grant) = if let Some(id) = &token {
+        _paths = PATHS.read().map_err(|_| "IO_ERROR")?;
+        let grant = store.grant(id)?;
         if !grant.kind.is_text() { return Err("READ_ONLY".into()); }
-        grant.path.clone()
+        (grant.path.clone(), Some(grant))
     } else {
         // A recovered draft of a text file suggests its own name, so it is not saved as Markdown by accident.
         let suggested = suggested_name.filter(|name| text_file_name(name));
@@ -910,8 +926,9 @@ pub async fn save_document(
         if let Some(name) = &suggested { dialog = dialog.set_file_name(name); }
         let Some(selected) = dialog.blocking_save_file() else { return Ok(None); };
         let selected = selected.into_path().map_err(|_| "INVALID_PATH")?;
+        _paths = PATHS.read().map_err(|_| "IO_ERROR")?;
         not_shown(&store, &selected)?;
-        selected
+        (selected, None)
     };
     let kind = DocumentKind::of(&path).filter(|kind| kind.is_text()).ok_or("UNSUPPORTED_FILE_TYPE")?;
     let encoding = match &grant { Some(grant) if force_utf8 != Some(true) => grant.encoding, _ => TextEncoding::UTF8 };
@@ -930,15 +947,15 @@ pub async fn save_document(
     let rewritten = persisted != markdown;
     let bytes = if rewritten { text_encoding::encode(&persisted, encoding)? } else { encoded };
     let revision = match &grant {
-        Some(grant) => atomic_write::commit(&path, &bytes, Some(grant.revision.as_str()))?,
+        Some(grant) => atomic_write::commit(&path, &bytes, Some(grant.revision.as_str()), &store.backups)?,
         // A first save goes where the panel said; it has asked about replacing a file there.
-        None => commit_chosen(&path, &bytes)?,
+        None => commit_chosen_locked(&path, &bytes, &store.backups)?,
     };
     let asset_key = match &grant { Some(grant) => grant.asset_key.clone(), None => random_key()? };
     // No stat is recorded for what was written: one taken by path now could already be another program's file, and
     // would then make the disk check answer "same" from the stat alone. The next check hashes once and records it.
     let stamp = None;
-    let mut grants = store.0.lock().map_err(|_| "IO_ERROR")?;
+    let mut grants = store.grants.lock().map_err(|_| "IO_ERROR")?;
     let token = match token {
         // Updated in place: a tab closed during the save has let the grant go, and it is not brought back.
         Some(token) => {
@@ -997,7 +1014,7 @@ fn parse_asset_path(path: &str) -> Option<(String, String)> {
 fn read_keyed_asset(store: &DocumentStore, path: &str, roots: &[PathBuf]) -> Result<(Vec<u8>, &'static str), String> {
     let (key, relative) = parse_asset_path(path).ok_or("OUT_OF_SCOPE")?;
     let mime = display_mime(&relative).ok_or("OUT_OF_SCOPE")?;
-    let grant = store.0.lock().map_err(|_| "IO_ERROR")?.values().find(|grant| grant.asset_key == key).cloned().ok_or("OUT_OF_SCOPE")?;
+    let grant = store.grants.lock().map_err(|_| "IO_ERROR")?.values().find(|grant| grant.asset_key == key).cloned().ok_or("OUT_OF_SCOPE")?;
     Ok((read_scoped_asset(&grant, &relative, roots)?, mime))
 }
 
@@ -1106,7 +1123,7 @@ pub async fn save_note_beside(app: AppHandle, window: WebviewWindow, store: Stat
     if !markdown_path(&path) { return Err("UNSUPPORTED_FILE_TYPE".into()); }
     let parent = fs::canonicalize(path.parent().ok_or("INVALID_PATH")?).map_err(|_| "INVALID_PATH")?;
     let path = parent.join(path.file_name().ok_or("INVALID_PATH")?);
-    commit_chosen(&path, markdown.as_bytes())?;
+    commit_chosen(&path, markdown.as_bytes(), &store.backups)?;
     Ok(Some(filename(&path)))
 }
 
@@ -1190,6 +1207,30 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_and_phone_trash_only_discard_the_corresponding_app_backup_after_success() {
+        let dir = sample_dir();
+        let store = DocumentStore::new(dir.join("app-data"));
+        let first = dir.join("one.md");
+        let second = dir.join("two.txt");
+        let legacy = dir.join(".mino-backup-one.md-0123456789abcdef.bak");
+        fs::write(&legacy, b"keep").unwrap();
+        for path in [&first, &second] {
+            fs::write(path, b"before").unwrap();
+            commit_chosen(path, b"after", &store.backups).unwrap();
+        }
+        let move_out = |path: &Path| fs::rename(path, path.with_extension("trashed")).map_err(|_| "TRASH_FAILED".into());
+        removing(&store, &first, "main", || move_out(&first)).unwrap();
+        assert!(!store.backups.path_for(&first).exists());
+        assert!(removing_for_phone(&store, &second, || Err("TRASH_FAILED".into())).is_err());
+        assert_eq!(fs::read(store.backups.path_for(&second)).unwrap(), b"before");
+        removing_for_phone(&store, &second, || move_out(&second)).unwrap();
+        assert!(!store.backups.path_for(&second).exists());
+        assert_eq!(fs::read(&legacy).unwrap(), b"keep");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     fn sample_dir() -> PathBuf {
         let dir = crate::fs::test_dir("doc-test");
         fs::canonicalize(dir).unwrap()
@@ -1236,7 +1277,7 @@ mod tests {
         fs::write(dir.join("outside.png"), b"outside").unwrap();
         let store = DocumentStore::default();
         let key = random_key().unwrap();
-        store.0.lock().unwrap().insert("doc-1".into(), Grant { holder: None, observed: None, path: dir.join("note.md"), revision: String::new(), stamp: None, asset_key: key.clone(), kind: DocumentKind::Markdown, encoding: TextEncoding::UTF8 });
+        store.grants.lock().unwrap().insert("doc-1".into(), Grant { holder: None, observed: None, path: dir.join("note.md"), revision: String::new(), stamp: None, asset_key: key.clone(), kind: DocumentKind::Markdown, encoding: TextEncoding::UTF8 });
         let (bytes, mime) = read_keyed_asset(&store, &format!("/{key}/assets/%E5%9B%BE%201.png"), &[]).unwrap();
         assert_eq!((bytes.as_slice(), mime), (b"pixels".as_slice(), "image/png"));
         assert!(read_keyed_asset(&store, &format!("/{key}/assets/page.html"), &[]).is_err());
@@ -1254,7 +1295,7 @@ mod tests {
         fs::write(dir.join("images/modules.svg"), b"<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
         let store = DocumentStore::default();
         let key = random_key().unwrap();
-        store.0.lock().unwrap().insert("doc-1".into(), Grant { holder: None, observed: None, path: dir.join("note.md"), revision: String::new(), stamp: None, asset_key: key.clone(), kind: DocumentKind::Markdown, encoding: TextEncoding::UTF8 });
+        store.grants.lock().unwrap().insert("doc-1".into(), Grant { holder: None, observed: None, path: dir.join("note.md"), revision: String::new(), stamp: None, asset_key: key.clone(), kind: DocumentKind::Markdown, encoding: TextEncoding::UTF8 });
         let (_, mime) = read_keyed_asset(&store, &format!("/{key}/images/modules.svg"), &[]).unwrap();
         assert_eq!(mime, "image/svg+xml");
         assert_eq!(asset_mime("images/modules.svg"), None);
@@ -1331,7 +1372,7 @@ mod tests {
         let target = target_dir.join("copy.md");
         copy_assets_for_copy(&source, &target, "![shot](assets/image.png)").unwrap();
         assert_eq!(fs::read(target_dir.join("assets/image.png")).unwrap(), png);
-        atomic_write::commit(&target, b"![shot](assets/image.png)", None).unwrap();
+        atomic_write::commit(&target, b"![shot](assets/image.png)", None, &DocumentBackups::default()).unwrap();
         assert_eq!(fs::read(&source).unwrap(), b"![shot](assets/image.png)");
         assert_eq!(fs::read(&target).unwrap(), b"![shot](assets/image.png)");
         fs::remove_dir_all(dir).unwrap();
@@ -1578,7 +1619,7 @@ mod tests {
         assert_eq!(read_scoped_asset(&grant, "../linked/a.png", &roots).err().as_deref(), Some("OUT_OF_SCOPE"));
         let store = DocumentStore::default();
         let key = random_key().unwrap();
-        store.0.lock().unwrap().insert("doc-1".into(), Grant { asset_key: key.clone(), ..grant });
+        store.grants.lock().unwrap().insert("doc-1".into(), Grant { asset_key: key.clone(), ..grant });
         assert_eq!(read_keyed_asset(&store, &format!("/{key}~2/images/a.png"), &roots).unwrap().0, b"shared");
         let encoded = absolute.split('/').skip(1).map(|part| percent_encoding::utf8_percent_encode(part, percent_encoding::NON_ALPHANUMERIC).to_string()).collect::<Vec<_>>().join("/");
         assert_eq!(read_keyed_asset(&store, &format!("/{key}~/{encoded}"), &roots).unwrap().0, b"shared");
@@ -1689,16 +1730,20 @@ mod tests {
     fn a_file_the_save_panel_confirmed_is_replaced_but_never_through_a_link() {
         let dir = sample_dir();
         let path = dir.join("chosen.md");
-        assert_eq!(commit_chosen(&path, b"first").unwrap(), digest(b"first"));
-        assert_eq!(commit_chosen(&path, b"second").unwrap(), digest(b"second"));
+        let backups = DocumentBackups::new(dir.join("app-data"));
+        assert_eq!(commit_chosen(&path, b"first", &backups).unwrap(), digest(b"first"));
+        assert!(!dir.join("app-data").exists());
+        assert_eq!(commit_chosen(&path, b"second", &backups).unwrap(), digest(b"second"));
         assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(fs::read(backups.path_for(&path)).unwrap(), b"first");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         let outside = dir.join("outside.md");
         fs::write(&outside, b"keep").unwrap();
         let link = dir.join("link.md");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        assert_eq!(commit_chosen(&link, b"x"), Err("TARGET_EXISTS".into()));
+        assert_eq!(commit_chosen(&link, b"x", &backups), Err("TARGET_EXISTS".into()));
         fs::create_dir(dir.join("folder.md")).unwrap();
-        assert_eq!(commit_chosen(&dir.join("folder.md"), b"x"), Err("TARGET_EXISTS".into()));
+        assert_eq!(commit_chosen(&dir.join("folder.md"), b"x", &backups), Err("TARGET_EXISTS".into()));
         assert_eq!(fs::read(&outside).unwrap(), b"keep");
         fs::remove_dir_all(dir).unwrap();
     }

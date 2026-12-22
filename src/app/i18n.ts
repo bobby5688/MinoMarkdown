@@ -320,6 +320,8 @@ const english: Record<string, string> = {
   '新文档.md': 'New Document.md', '新目录': 'New Folder',
 }
 
+export const backupFailure = 'Mino 无法备份上一版，原文件未覆盖。请检查磁盘空间和写入权限，或另存为新文件。'
+
 const statusEnglish: [string, string][] = [
   ['已关闭全部文件夹', 'All folders closed'], ['同名文件已存在，请换一个名字。', 'A file with that name already exists. Choose another name.'], ['保存失败，请重试。', 'Could not save. Try again.'], ['已关闭文件夹 ', 'Closed folder '], [' · 阅读模式，按 ⌘⇧R 开始编辑', ' · Reading mode. Press ⌘⇧R to edit.'], [' · 大文档快速阅读，按 ⌘⇧R 开始编辑', ' · Large document, quick reading. Press ⌘⇧R to edit.'], ['正在准备编辑器，大文档需要一些时间…', 'Preparing the editor. A large document takes a while…'], ['无法准备编辑器，文档保持源码模式', 'The editor could not be prepared; the document stays in source mode'], ['阅读模式 · 按 ⌘⇧R 开始编辑', 'Reading mode · Press ⌘⇧R to edit'], ['编辑模式', 'Editing mode'], ['阅读模式下不能修改文档', 'The document cannot be changed in reading mode'],
   ['当前操作尚未完成，请稍后再试', 'Another action is still running. Try again shortly.'], ['编辑器尚未就绪，请稍后再保存', 'The editor is not ready yet. Save again in a moment.'], ['编辑器尚未就绪，操作已取消，内容没有改变', 'The editor is not ready yet. Nothing was done and the content is unchanged.'], ['正在保存，完成后会再保存一次', 'Saving. It will save once more when finished.'],
@@ -383,6 +385,7 @@ const statusEnglish: [string, string][] = [
   ["已复制回答", "Answer copied"],
   ["复制失败", "Copy failed"],
   ['操作失败：', 'Operation failed: '],
+  [backupFailure, 'Backup failed. The original file is unchanged. Check free space and permissions, or save as a new file.'],
   ['磁盘文件已被其他程序修改，请先保留当前内容并重新打开检查。', 'The file changed in another app. Keep your edits and reopen it to inspect the new version.'],
   ['文件可能已写入，但原目录在操作期间发生变化。请先到磁盘确认文件位置，再决定是否重试。', 'The file may have been written, but its folder changed during the operation. Check its location before retrying.'],
   ['目标文件已存在，请选择其他文件名。', 'The destination already exists. Choose another filename.'],

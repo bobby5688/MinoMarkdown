@@ -89,7 +89,7 @@ fn trash(app: &AppHandle, path: &Path) -> Result<(), String> {
     let documents = app.state::<crate::documents::DocumentStore>();
     let entries = app.state::<crate::workspace::WorkspaceStore>();
     if entries.roots().iter().any(|root| root.starts_with(path)) { return Err(mino_remote_protocol::codes::OUT_OF_SCOPE.into()); }
-    crate::documents::removing_for_phone(|| crate::workspace::move_to_trash(path))?;
+    crate::documents::removing_for_phone(&documents, path, || crate::workspace::move_to_trash(path))?;
     let trashed = Trashed { documents: crate::documents::grants_within(&documents, path)?, entries: crate::workspace::take_entries_within(&entries, path)? };
     let _ = app.emit("remote-trashed", &trashed);
     Ok(())
