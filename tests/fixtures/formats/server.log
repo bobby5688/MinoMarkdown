@@ -1,0 +1,3 @@
+2026-11-12T08:00:01Z INFO  server started on 127.0.0.1:1420
+2026-11-12T08:00:02Z WARN  缓存目录不存在，已创建
+2026-11-12T08:00:03Z [31mERROR[0m request failed: <timeout>

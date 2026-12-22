@@ -6,6 +6,8 @@ crates/*/target/
 src-tauri/gen/schemas/
 .DS_Store
 *.log
+# A sample file the tests read.
+!/tests/fixtures/formats/server.log
 doc/licenses/third-party-license-texts.txt
 Symbols/
 .Symbols.*
