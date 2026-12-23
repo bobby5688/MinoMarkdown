@@ -112,7 +112,7 @@ You need:
 - arm64 builds of Node.js ≥ 22 (`.nvmrc` pins 22.23.2) and Rust, and the Xcode Command Line Tools.
 
 ```sh
-git clone https://github.com/bingghost-ci/MinoMarkdown.git
+git clone https://github.com/bobby5688/MinoMarkdown.git
 cd MinoMarkdown
 npm ci --no-audit --no-fund
 npm run archcheck   # confirms Node, Rust and the Tauri CLI are arm64

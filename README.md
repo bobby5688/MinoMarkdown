@@ -110,7 +110,7 @@ mino export 笔记.md --to html --style kraft -o 输出.html
 - arm64 版的 Node.js ≥ 22（`.nvmrc` 固定为 22.23.2）、Rust，以及 Xcode Command Line Tools。
 
 ```sh
-git clone https://github.com/bingghost-ci/MinoMarkdown.git
+git clone https://github.com/bobby5688/MinoMarkdown.git
 cd MinoMarkdown
 npm ci --no-audit --no-fund
 npm run archcheck   # 确认 Node、Rust 和 Tauri CLI 都是 arm64
