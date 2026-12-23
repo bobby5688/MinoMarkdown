@@ -1,2 +1,5 @@
+# Text files are LF on every system, whatever core.autocrlf says: tests and generated files compare bytes.
+* text=auto eol=lf
 # Sample files in several encodings and line endings; git must store their bytes untouched.
 tests/fixtures/formats/* -text
+tests/fixtures/markdown/* -text

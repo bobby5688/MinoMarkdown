@@ -29,6 +29,7 @@ import { CREPE_INLINE_MATH_RULE, STRICT_INLINE_MATH_RULE } from '../../core/mark
 import { GFM_OPTIONS } from '../../core/markdown/gfm'
 import { MILKDOWN_STRIKE_MARKER, STRICT_STRIKE_RULE } from './tildes'
 import { isAssetUrl, relativeFromAssetUrl } from './assetUrl'
+import { commandHeld } from '../../core/platform'
 import { findKey, findPlugin, setFind } from './find'
 import { replacementFor, type FindOptions } from './findText'
 import { duplicateBlock, moveBlock } from './blockCommands'
@@ -571,8 +572,8 @@ export class EditorAdapter {
     if (anchor) {
       event.preventDefault()
       event.stopPropagation()
-      // While reading, a plain click follows the link as in a book viewer; while editing it takes ⌘.
-      if (event.metaKey || this.readOnly) this.onLinkOpen?.(anchor.getAttribute('href') ?? '')
+      // While reading, a plain click follows the link as in a book viewer; while editing it takes ⌘ (Ctrl on Windows).
+      if (commandHeld(event) || this.readOnly) this.onLinkOpen?.(anchor.getAttribute('href') ?? '')
     }
   }
 

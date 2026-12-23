@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState, type PointerEvent } from 'react'
 import type { DocumentWorkspace } from '../useDocumentWorkspace'
 import { Segmented } from './settingsControls'
 import { choiceFamily, cjkFonts, codeFonts, latinFonts, styleFontOption, systemFontId, systemFontName, type FontScript } from '../../features/reading/fonts'
+import { isWindows } from '../../core/platform'
 
 type Tab = 'cjk' | 'latin' | 'code' | 'system'
 const settingOf = { cjk: 'cjkFont', latin: 'latinFont', code: 'codeFont' } as const
-const fontsOf = { cjk: cjkFonts, latin: latinFonts, code: codeFonts } as const
+const fontsOf = { cjk: cjkFonts, latin: latinFonts, code: isWindows ? codeFonts.filter((font) => font.bundled) : codeFonts } as const // The others come with macOS.
 const listLabel = { cjk: '中文字体', latin: '西文字体', code: '代码字体' } as const
 
 /**

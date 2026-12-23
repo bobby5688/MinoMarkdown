@@ -71,6 +71,7 @@ fn unescaped(text: &str) -> String {
     plain
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn message(code: Option<&str>, english: bool) -> &'static str {
     match (code, english) {
         (None, true) => "Paste the full path of a file or folder.",
@@ -86,6 +87,12 @@ fn message(code: Option<&str>, english: bool) -> &'static str {
         (Some(_), true) => "This path could not be opened.",
         (Some(_), false) => "无法打开这个路径。",
     }
+}
+
+/// Not needed on Windows, whose file dialog takes a typed or pasted path; the menu leaves the item out.
+#[cfg(not(target_os = "macos"))]
+mod mac {
+    pub fn ask(_window: &tauri::WebviewWindow, _again: Option<(String, String)>) -> Result<Option<String>, String> { Err("UNSUPPORTED_PLATFORM".into()) }
 }
 
 #[cfg(target_os = "macos")]
@@ -154,6 +161,7 @@ mod mac {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn pasted_paths_are_read_the_way_they_are_copied() {
         let root = crate::fs::test_dir("open-path");

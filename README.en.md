@@ -15,7 +15,7 @@ Plans, reports, reading notes, technical documents: nearly everything an AI writ
 - **Keep reading on your phone**: with Phone Viewing on, an Android phone on the same Wi‑Fi reads the folders you share with Mino Reader, laid out as on the Mac, and files read once stay readable offline.
 - **Offline by default**: the AI assistant and Phone Viewing are the only features that go online, and both are off until you turn them on. Your documents stay on your own computer.
 
-> **Platforms**: Mino is built on Tauri 2. The interface and most of the Rust code are cross-platform, and the Rust side has fallbacks for platforms other than macOS, so in principle it can be built for Windows and Linux. So far, however, it has **only been compiled and used on macOS on Apple Silicon (M4)**: it has never been compiled for Windows or Linux, and the build scripts accept only an arm64 Mac. PDF export and printing, keeping the API key in the Keychain, listing system fonts and the Finder integration are macOS implementations, and would be missing or reduced elsewhere.
+> **Platforms**: Mino is developed and used mainly on macOS on Apple Silicon. It can be built from source for Windows 10/11 (x64), where the core works (opening, editing, saving, folders, drafts, HTML export, the AI assistant); PDF export, printing, Phone Viewing and command-line export are [not available there yet](#build-on-windows). It has never been compiled for Linux.
 
 ![A document read in the Parchment style: the file sidebar on the left, tabs above, and the outline, font, AI, day/night and edit buttons on the right](doc/images/readme-reading.jpg)
 
@@ -122,6 +122,21 @@ npm run archcheck   # confirms Node, Rust and the Tauri CLI are arm64
 Mino Reader for Android also needs the Android SDK, an NDK, Java 17 and `rustup target add aarch64-linux-android`. `mobile/build-android.sh` builds it into `mobile/dist-apk/` (a release APK signed with the key in `MINO_ANDROID_SIGNING_DIR` when that is set, a debug APK otherwise); install it with `adb install`.
 
 `./install.sh` first runs `./build.sh` for a clean release build, then installs `Mino.app` to `/Applications` (replacing an installed copy; a running Mino is asked to quit, and you can save in its prompt), opens it, and finally runs `./clean.sh` to remove all build output. It changes no version, and does not commit or push. To get the package without installing it, run `./build.sh`: the output is `src-tauri/target/release/bundle/macos/Mino.app` and a ZIP in `dist-package/`.
+
+### Build on Windows
+
+You need Windows 10/11 (x64), Node.js ≥ 22, Rust with the MSVC toolchain, the "Desktop development with C++" workload of the Visual Studio 2022 Build Tools, and the WebView2 runtime (part of Windows 11). In PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1   # makes src-tauri\target\release\bundle\nsis\Mino_<version>_x64-setup.exe
+npm run tauri -- dev                                 # development
+```
+
+The installer is not signed, so SmartScreen may warn about an unknown publisher. What differs from macOS:
+
+- Shortcuts use `Ctrl` for `⌘` and `Alt` for `⌥`. API keys are kept in the Windows Credential Manager, deleted files go to the Recycle Bin, and previous versions are in `%APPDATA%\app.mino.markdown\backups\`.
+- PDF export, printing, Phone Viewing, command-line export and Open Path… are not available yet. For a PDF, export HTML and print it from a browser.
+- Only `.md` and `.markdown` are associated with Mino; making it the default app is done in the system's settings.
 
 ### First use
 

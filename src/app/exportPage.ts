@@ -1,3 +1,4 @@
+import { isWindows } from '../core/platform'
 import { invoke } from '@tauri-apps/api/core'
 import { renderCodePreviewAsync, renderTextPreviewAsync } from '../core/markdown/analysisClient'
 import { titleOf, type DocumentKind } from '../features/document/kinds'
@@ -25,6 +26,8 @@ export type DocumentPageInput = {
 
 /** The page of a document as it is exported: by a window (HTML, PDF, print) and by `mino export` (T152). */
 export async function renderDocumentPage({ kind, name, source, assets, delimiter, settings, style, script, mode }: DocumentPageInput): Promise<ReadingPage> {
+  // Printing goes through WebKit and AppKit; `windowsWords.ts` says what to do instead.
+  if (isWindows && mode !== 'html') throw new Error('UNSUPPORTED_PLATFORM')
   // A text or source file has no images and is not Markdown: its own renderer makes the body (T88).
   const bodyHtml = kind === 'text' ? await renderTextPreviewAsync(source) : kind === 'code' ? await renderCodePreviewAsync(source, name, delimiter) : undefined
   const images = new Map(await Promise.all(assets.map(async (asset) => [asset.url, { bytes: await readStaged(asset.staged), mime: asset.mime }] as const)))

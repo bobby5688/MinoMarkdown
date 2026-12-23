@@ -254,7 +254,7 @@ mod tests {
         let outside = dir.join("outside.txt");
         fs::write(&outside, b"keep").unwrap();
         let link = dir.join("link.md");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        crate::fs::test_link(&outside, &link).unwrap();
         assert_eq!(export_at(&snap, &link, false).err().as_deref(), Some("TARGET_EXISTS"));
         assert_eq!(fs::read(&outside).unwrap(), b"keep");
         fs::remove_dir_all(dir).unwrap();

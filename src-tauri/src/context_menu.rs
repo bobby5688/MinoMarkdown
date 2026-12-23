@@ -136,8 +136,13 @@ fn target_path(documents: &DocumentStore, entries: &WorkspaceStore, document_tok
 pub fn reveal_in_finder(window: WebviewWindow, documents: State<'_, DocumentStore>, entries: State<'_, WorkspaceStore>, document_token: Option<String>, entry_token: Option<String>) -> Result<(), String> {
     crate::require_workspace_window(&window)?;
     let path = target_path(&documents, &entries, document_token, entry_token)?;
-    let status = std::process::Command::new("/usr/bin/open").arg("-R").arg("--").arg(&path).status().map_err(|_| "IO_ERROR")?;
-    if status.success() { Ok(()) } else { Err("IO_ERROR".into()) }
+    #[cfg(windows)]
+    return crate::win32::reveal(&path).map_err(|_| "IO_ERROR".into());
+    #[cfg(not(windows))]
+    {
+        let status = std::process::Command::new("/usr/bin/open").arg("-R").arg("--").arg(&path).status().map_err(|_| "IO_ERROR")?;
+        if status.success() { Ok(()) } else { Err("IO_ERROR".into()) }
+    }
 }
 
 /// Puts the full path on the clipboard without handing it to the webview.
@@ -145,6 +150,8 @@ pub fn reveal_in_finder(window: WebviewWindow, documents: State<'_, DocumentStor
 pub fn copy_file_path(window: WebviewWindow, documents: State<'_, DocumentStore>, entries: State<'_, WorkspaceStore>, document_token: Option<String>, entry_token: Option<String>) -> Result<(), String> {
     crate::require_workspace_window(&window)?;
     let path = target_path(&documents, &entries, document_token, entry_token)?;
+    #[cfg(windows)]
+    let path = crate::win32::plain_path(&path);
     clipboard::write(path.to_str().ok_or("INVALID_PATH")?)
 }
 
@@ -197,7 +204,12 @@ mod clipboard {
         })
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod clipboard {
+    pub fn read() -> Option<String> { crate::win32::clipboard::read(super::MAX_CLIPBOARD_BYTES) }
+    pub fn write(text: &str) -> Result<(), String> { if crate::win32::clipboard::write(text) { Ok(()) } else { Err("IO_ERROR".into()) } }
+}
+#[cfg(not(any(target_os = "macos", windows)))]
 mod clipboard {
     pub fn read() -> Option<String> { None }
     pub fn write(_text: &str) -> Result<(), String> { Err("UNSUPPORTED_PLATFORM".into()) }

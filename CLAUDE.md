@@ -22,6 +22,7 @@ node scripts/perf-baseline.mjs out.json           # timings and bundle sizes to 
 ./build.sh                                        # clean release build and package; never changes the version
 ./start.sh                                        # development: npm run tauri -- dev (installs npm deps if missing, checks arm64 and port 1420)
 node scripts/check-cli-export.mjs                 # end-to-end check of `mino export` on the built app (run ./build.sh first, or pass an executable); opens no window
+powershell -ExecutionPolicy Bypass -File build.ps1   # Windows: release build and NSIS installer
 ./clean.sh                                        # remove all build output (dist, dist-package, src-tauri/target, generated schemas, Vite cache, Symbols/) and old mino-* test folders in the temp directory; keeps node_modules unless --deps; --dry-run only lists
 ./install.sh                                      # build.sh, install to /Applications and open it, then clean.sh; no version change, commit, tag or push
 mobile/build-android.sh                           # Mino Reader for Android: arm64 APK in mobile/dist-apk (release signed with MINO_ANDROID_SIGNING_DIR, else debug)
@@ -101,6 +102,13 @@ The frontend never supplies arbitrary paths for reading or writing. Rust stores 
 - `mino export <file> --to pdf|html` (T150–T154) is the app's own executable started with arguments: `run()` in `lib.rs` hands them to `src-tauri/src/cli.rs`, which parses them, reads the document and checks the output before any webview exists. It then draws the page in a window that is never shown (`export`; `src/app/exportRunner.ts`), prints the output path and exits (0 done, 1 failed, 2 wrong command). The paths typed are the grant and stay in Rust.
 - That process has no Dock icon and is never activated, registers only the six commands listed in `cli.rs` (a test fixes the list), and writes nothing in the app data directory; keep it so. It shares the page with the window's export: `src/app/exportPage.ts`, `features/export/pageImages.ts`, `snapshots::document_images`, `pdf_export::render`. Change exports there, not in one of the two callers.
 - `scripts/mino` is bundled as `Contents/Resources/bin/mino`; `package-manifest.mjs` lists it. Messages are the `MESSAGES` table in `cli.rs`, in Chinese and English.
+
+### Windows (T155)
+
+- The Windows build (x64, MSVC, WebView2; `build.ps1` makes the NSIS installer, `npm run tauri -- dev` runs it) covers the core. PDF export and printing, phone viewing (`remote`), command-line export (`cli_off.rs` stands in for `cli.rs`) and Open Path… are off and answer `UNSUPPORTED_PLATFORM` or are left out. `tauri.windows.conf.json` is merged over `tauri.conf.json` and repeats the CSP, because Tauri serves `mino-asset` there as `http://mino-asset.localhost`.
+- Rust: every Win32 call is in `win32.rs`. `fs/mod.rs` holds what both systems need (`identity`, `rename_new`, `replace_file`, `sync_directory`); the `portable` modules in `atomic_write.rs` and `document_backups.rs` replace the descriptor-based macOS code, which can't be compiled on Windows (nor the reverse), so check both when changing either. A command or menu event that creates a window must leave the event loop there (`command(async)`, `off_the_event_loop`), or it deadlocks. The menu is `native_menu::for_windows`; `accelerator` turns Cmd into Ctrl. A file opened from Explorer arrives as an argument, through the single-instance plugin when Mino is already running.
+- Page: `src/core/platform.ts` (`isWindows`, `commandHeld`, no imports). Text stays written for macOS; `src/core/windowsWords.ts`, loaded only on Windows, rewords it in `translate` and `translateStatus`.
+- Tests that need a link use `fs::test_link`, which falls back to a junction.
 
 ### Limits and exports
 

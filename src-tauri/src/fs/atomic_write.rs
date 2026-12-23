@@ -1,29 +1,7 @@
 use super::document_backups::DocumentBackups;
-#[cfg(not(target_os = "macos"))]
-use std::fs::OpenOptions;
 use std::{fs::{self, File}, io::Write, path::Path, sync::atomic::{AtomicU64, Ordering}};
 #[cfg(any(test, not(target_os = "macos")))]
 use std::path::PathBuf;
-
-#[cfg(not(target_os = "macos"))]
-fn open_existing(path: &Path) -> Result<File, String> {
-    let meta = fs::symlink_metadata(path).map_err(|_| "NOT_FOUND")?;
-    if !meta.is_file() || meta.file_type().is_symlink() { return Err("OUT_OF_SCOPE".into()); }
-    let file = File::open(path);
-    let file = file.map_err(|_| "OUT_OF_SCOPE")?;
-    if !file.metadata().map_err(|_| "IO_ERROR")?.is_file() { return Err("OUT_OF_SCOPE".into()); }
-    Ok(file)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn read_existing(path: &Path) -> Result<(File, fs::Metadata, Vec<u8>), String> {
-    use std::io::Read;
-    let mut file = open_existing(path)?;
-    let meta = file.metadata().map_err(|_| "IO_ERROR")?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|_| "IO_ERROR")?;
-    Ok((file, meta, bytes))
-}
 
 #[cfg(target_os = "macos")]
 fn copy_metadata(source: &File, destination: &File) -> Result<(), String> {
@@ -37,9 +15,6 @@ fn copy_metadata(source: &File, destination: &File) -> Result<(), String> {
     if copied == 0 { Ok(()) } else { Err("METADATA_COPY_FAILED".into()) }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn copy_metadata(_source: &File, _destination: &File) -> Result<(), String> { Ok(()) }
-
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,17 +23,10 @@ enum Fault {
     Write,
     Flush,
     Replace,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     SwapParent,
     #[cfg(test)]
     ExternalEdit,
-}
-
-#[cfg(not(target_os = "macos"))]
-struct Temporary(PathBuf);
-#[cfg(not(target_os = "macos"))]
-impl Drop for Temporary {
-    fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
 }
 
 fn revision(bytes: &[u8]) -> String {
@@ -69,7 +37,6 @@ fn revision(bytes: &[u8]) -> String {
 /// stays within the 255 bytes APFS allows for one name.
 const BACKUP_STEM_MAX: usize = 255 - ".mino-backup-".len() - 1 - 16 - ".bak".len();
 /// The same for a staging name: `.mino-` + part + `-<pid>-<counter>.tmp`, with room for the widest numbers.
-#[cfg(target_os = "macos")]
 const TEMP_STEM_MAX: usize = 255 - ".mino-".len() - 1 - 10 - 1 - 20 - ".tmp".len();
 
 /// `name` itself when it fits in `max` bytes; otherwise its start, cut at a character, and `~` with 16 hex digits
@@ -122,51 +89,98 @@ fn commit_with_fault(path: &Path, bytes: &[u8], expected: Option<&str>, fault: F
     #[cfg(target_os = "macos")]
     return macos::commit(path, bytes, expected, fault, target);
     #[cfg(not(target_os = "macos"))]
-    {
-    let parent = path.parent().ok_or("INVALID_PATH")?;
-    let name = path.file_name().ok_or("INVALID_PATH")?.to_string_lossy();
-    let existing = if expected.is_some() {
-        let (source, meta, current) = read_existing(path)?;
-        if meta.permissions().readonly() { return Err("PERMISSION_DENIED".into()); }
-        if revision(&current) != expected.unwrap() { return Err("CONFLICT".into()); }
-        Some((source, meta))
-    } else {
-        if path.exists() || fs::symlink_metadata(path).is_ok() { return Err("TARGET_EXISTS".into()); }
-        None
-    };
-    let temp_path = parent.join(format!(".mino-{}-{}-{}.tmp", name, std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed)));
-    let temp = Temporary(temp_path.clone());
-    let mut file = OpenOptions::new().create_new(true).write(true).open(&temp_path).map_err(|_| "IO_ERROR")?;
-    if let Some((source, meta)) = &existing {
-        fs::set_permissions(&temp_path, meta.permissions()).map_err(|_| "PERMISSION_DENIED")?;
-        copy_metadata(source, &file)?;
+    portable::commit(path, bytes, expected, fault, target)
+}
+
+/// The same steps where a folder cannot be held open (Windows): every step names the file by its path, which a grant
+/// has already resolved, and the file is compared again right before it is replaced.
+#[cfg(not(target_os = "macos"))]
+mod portable {
+    use super::*;
+
+    fn open_existing(path: &Path) -> Result<File, String> {
+        let meta = fs::symlink_metadata(path).map_err(|error| crate::fs::missing_or_refused(&error))?;
+        if !meta.is_file() { return Err("OUT_OF_SCOPE".into()); }
+        File::open(path).map_err(|_| "OUT_OF_SCOPE".into())
     }
-    if fault == Fault::Write { return Err("IO_ERROR".into()); }
-    file.write_all(bytes).map_err(|_| "IO_ERROR")?;
-    if fault == Fault::Flush { return Err("IO_ERROR".into()); }
-    file.sync_all().map_err(|_| "IO_ERROR")?;
-    drop(file);
-    if fault == Fault::Replace { return Err("IO_ERROR".into()); }
-    if let Some(expected) = expected {
-        let (_, _, current) = read_existing(path).map_err(|_| "CONFLICT")?;
-        if revision(&current) != expected { return Err("CONFLICT".into()); }
-        match target {
-            Target::Document(backups) => backups.save(path, &current)?,
-            Target::Record => {
-                let backup = parent.join(format!(".mino-backup-{}-{}.bak", name, &expected[..16]));
-                if !backup.exists() { fs::hard_link(path, &backup).map_err(|_| "IO_ERROR")?; }
-            }
+
+    fn read_existing(path: &Path) -> Result<(Option<(u64, u64)>, String), String> {
+        let mut file = open_existing(path)?;
+        let revision = crate::fs::sha256_of_reader(&mut file).map_err(|_| "IO_ERROR")?;
+        Ok((crate::fs::identity(&file), revision))
+    }
+
+    struct Temporary(PathBuf);
+    impl Drop for Temporary {
+        fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+    }
+
+    fn file_name(bytes: Vec<u8>) -> String { String::from_utf8_lossy(&bytes).into_owned() }
+
+    /// As `prune_record_backups` below: only the version just replaced stays beside an app record.
+    fn prune_record_backups(parent: &Path, name: &[u8], previous: &Path) {
+        let prefix = file_name(backup_prefix(name));
+        for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+            let entry_name = entry.file_name().to_string_lossy().into_owned();
+            let Some(hash) = entry_name.strip_prefix(&prefix).and_then(|rest| rest.strip_suffix(".bak")) else { continue };
+            if hash.len() != 16 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) || entry.path() == previous { continue; }
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) { let _ = fs::remove_file(entry.path()); }
         }
-        fs::rename(&temp_path, path).map_err(|_| "IO_ERROR")?;
-    } else {
-        fs::hard_link(&temp_path, path).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists { "TARGET_EXISTS" } else { "IO_ERROR" }.to_owned()
-        })?;
     }
-    drop(temp);
-    let directory = File::open(parent).map_err(|_| "COMMIT_UNCERTAIN")?;
-    directory.sync_all().map_err(|_| "COMMIT_UNCERTAIN")?;
-    Ok(revision(bytes))
+
+    fn link_record_backup(path: &Path, backup: &Path, expected: &str) -> Result<(), String> {
+        let Err(error) = fs::hard_link(path, backup) else { return Ok(()) };
+        if error.kind() != std::io::ErrorKind::AlreadyExists { return Err("IO_ERROR".into()); }
+        if read_existing(backup).map_err(|_| "IO_ERROR")?.1 == expected { Ok(()) } else { Err("CONFLICT".into()) }
+    }
+
+    pub(super) fn commit(path: &Path, bytes: &[u8], expected: Option<&str>, fault: Fault, target: Target) -> Result<String, String> {
+        let parent = path.parent().ok_or("INVALID_PATH")?;
+        let name = path.file_name().ok_or("INVALID_PATH")?.as_encoded_bytes();
+        let mut recovery = None;
+        let mut original = None;
+        if let Some(expected) = expected {
+            let mut source = open_existing(path)?;
+            let meta = source.metadata().map_err(|_| "IO_ERROR")?;
+            if meta.permissions().readonly() { return Err("PERMISSION_DENIED".into()); }
+            match target {
+                Target::Document(backups) => recovery = Some(backups.stage(path, &mut source, expected)?),
+                Target::Record => if crate::fs::sha256_of_reader(&mut source).map_err(|_| "IO_ERROR")? != expected { return Err("CONFLICT".into()); },
+            }
+            original = crate::fs::identity(&source);
+        }
+        let temp_name = [b".mino-".as_slice(), &short_stem(name, TEMP_STEM_MAX), format!("-{}-{}.tmp", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed)).as_bytes()].concat();
+        let temp_path = parent.join(file_name(temp_name));
+        let mut staging = fs::OpenOptions::new().create_new(true).write(true).open(&temp_path).map_err(|_| "IO_ERROR")?;
+        let _cleanup = Temporary(temp_path.clone());
+        if fault == Fault::Write { return Err("IO_ERROR".into()); }
+        staging.write_all(bytes).map_err(|_| "IO_ERROR")?;
+        if fault == Fault::Flush { return Err("IO_ERROR".into()); }
+        staging.sync_all().map_err(|_| "IO_ERROR")?;
+        drop(staging);
+        #[cfg(test)]
+        if fault == Fault::ExternalEdit { fs::write(path, b"external").unwrap(); }
+        let mut previous = None;
+        if let Some(expected) = expected {
+            let mut replace = || {
+                let (now, current) = read_existing(path).map_err(|_| "CONFLICT")?;
+                if current != expected || now != original { return Err("CONFLICT".to_string()); }
+                if fault == Fault::Replace { return Err("IO_ERROR".into()); }
+                if matches!(target, Target::Record) {
+                    let backup = parent.join(file_name(backup_name(name, &expected.as_bytes()[..16])));
+                    link_record_backup(path, &backup, expected)?;
+                    previous = Some(backup);
+                }
+                crate::fs::replace_file(&temp_path, path).map_err(|_| "IO_ERROR".into())
+            };
+            if let Some(copy) = recovery { copy.publish(replace)?; } else { replace()?; }
+        } else {
+            if fault == Fault::Replace { return Err("IO_ERROR".into()); }
+            crate::fs::rename_new(&temp_path, path).map_err(|error| if error.kind() == std::io::ErrorKind::AlreadyExists { "TARGET_EXISTS" } else { "IO_ERROR" })?;
+        }
+        crate::fs::sync_directory(parent).map_err(|_| "COMMIT_UNCERTAIN")?;
+        if let Some(previous) = &previous { prune_record_backups(parent, name, previous); }
+        Ok(revision(bytes))
     }
 }
 
@@ -330,13 +344,11 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), b"original");
             assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "failed write must clean staging files");
             assert!(!backups.path_for(&path).exists());
-            #[cfg(target_os = "macos")]
             assert_eq!(fs::read_dir(dir.join("mino-data/backups")).unwrap().count(), 0);
             fs::remove_dir_all(dir).unwrap();
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn failed_replace_or_external_edit_restores_the_existing_recovery_copy() {
         for fault in [Fault::Write, Fault::Flush, Fault::Replace, Fault::ExternalEdit] {
@@ -392,11 +404,10 @@ mod tests {
 
     #[test]
     fn symlink_target_does_not_modify_outside_file() {
-        use std::os::unix::fs::symlink;
         let (dir, path, backups) = sample();
         let outside = dir.join("outside.md");
         fs::write(&outside, b"outside").unwrap();
-        symlink(&outside, &path).unwrap();
+        crate::fs::test_link(&outside, &path).unwrap();
         assert_eq!(commit(&path, b"new", Some(&revision(b"outside")), &backups), Err("OUT_OF_SCOPE".into()));
         assert_eq!(fs::read(&outside).unwrap(), b"outside");
         assert!(!backups.path_for(&path).exists());
@@ -421,22 +432,27 @@ mod tests {
 
     #[test]
     fn successful_replace_keeps_a_private_byte_exact_recovery_copy() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
         let (dir, path, backups) = sample();
         let old = [b"\xff\xfeA\0\r\0\n\0".as_slice(), &vec![0x61; 300_000]].concat();
         fs::write(&path, &old).unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        let original = fs::metadata(&path).unwrap();
+        let original = crate::fs::path_identity(&path);
         assert_eq!(commit(&path, b"new", Some(&revision(&old)), &backups).unwrap(), revision(b"new"));
         assert_eq!(fs::read(&path).unwrap(), b"new");
+        #[cfg(unix)]
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
         let copy = backups.path_for(&path);
         assert_eq!(copy.parent().unwrap(), dir.join("mino-data/backups"));
         assert!(copy.file_name().unwrap().to_str().unwrap().starts_with("记录.md-"));
         assert_eq!(fs::read(&copy).unwrap(), old);
-        let meta = fs::metadata(&copy).unwrap();
-        assert_ne!((meta.dev(), meta.ino()), (original.dev(), original.ino()), "no shared inode");
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_ne!(crate::fs::path_identity(&copy), original, "no shared inode");
+        // On Windows the copy is private through the user's app data folder it is in.
+        #[cfg(unix)]
+        assert_eq!(fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
         assert_eq!(fs::metadata(copy.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();

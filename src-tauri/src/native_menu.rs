@@ -1,8 +1,13 @@
-use std::sync::{atomic::{AtomicBool, Ordering}, OnceLock};
-use tauri::{AppHandle, Manager};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::OnceLock;
+use tauri::AppHandle;
+#[cfg(target_os = "macos")]
+use tauri::Manager;
 use tauri::menu::MenuItemKind;
 
 static ENGLISH: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
 pub fn label(id: &str, english: bool) -> &'static str {
@@ -60,6 +65,10 @@ pub fn label(id: &str, english: bool) -> &'static str {
         ("toggle-source", true) => "Switch Source / Visual Mode", ("toggle-source", false) => "切换源码 / 可视化模式",
         ("find", true) => "Find and Replace…", ("find", false) => "查找和替换…",
         ("quit", true) => "Quit Mino", ("quit", false) => "退出 Mino",
+        // The menus of the Windows menu bar; macOS brings its own.
+        ("menu-file", true) => "File", ("menu-file", false) => "文件",
+        ("menu-edit", true) => "Edit", ("menu-edit", false) => "编辑",
+        ("menu-view", true) => "View", ("menu-view", false) => "视图",
         // Right-click menus (T105, `context_menu.rs`).
         ("cut", true) => "Cut", ("cut", false) => "剪切",
         ("copy", true) => "Copy", ("copy", false) => "拷贝",
@@ -82,9 +91,11 @@ pub fn label(id: &str, english: bool) -> &'static str {
         ("insert-rule", true) => "Horizontal Rule", ("insert-rule", false) => "分隔线",
         ("format-clear", true) => "Clear Formatting", ("format-clear", false) => "清除格式",
         ("export", true) => "Export", ("export", false) => "导出",
+        ("reveal", true) if cfg!(windows) => "Show in File Explorer", ("reveal", false) if cfg!(windows) => "在文件资源管理器中显示",
         ("reveal", true) => "Show in Finder", ("reveal", false) => "在访达中显示",
         ("copy-path", true) => "Copy File Path", ("copy-path", false) => "拷贝文件路径",
         ("rename", true) => "Rename…", ("rename", false) => "重命名…",
+        ("trash", true) if cfg!(windows) => "Move to Recycle Bin…", ("trash", false) if cfg!(windows) => "移到回收站…",
         ("trash", true) => "Move to Trash…", ("trash", false) => "移到废纸篓…",
         ("open-link", true) => "Open Link", ("open-link", false) => "打开链接",
         ("copy-link", true) => "Copy Link Address", ("copy-link", false) => "拷贝链接地址",
@@ -163,8 +174,69 @@ pub fn item(app: &AppHandle, id: &str, english: bool) -> tauri::Result<tauri::me
     tauri::menu::MenuItem::with_id(app, id, label(id, english), true, accelerator(id))
 }
 
-pub fn accelerator(id: &str) -> Option<&'static str> {
-    MENU_ITEMS.iter().find(|(item, _)| *item == id).and_then(|(_, shortcut)| *shortcut)
+/// The shortcut of a menu item; `Cmd` in the table is the Ctrl key outside macOS, where it would mean the Windows key.
+pub fn accelerator(id: &str) -> Option<String> {
+    let shortcut = MENU_ITEMS.iter().find(|(item, _)| *item == id).and_then(|(_, shortcut)| *shortcut)?;
+    Some(if cfg!(target_os = "macos") { shortcut.to_owned() } else { shortcut.replacen("Cmd", "Ctrl", 1) })
+}
+
+/// The menu item a key belongs to, held with Ctrl; `key` is a Windows virtual-key code. Cut, copy, paste and Select All
+/// are not here: the page does those itself.
+#[cfg(windows)]
+pub fn for_key(key: u32, shift: bool, alt: bool) -> Option<&'static str> {
+    let name = match key {
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(key)?,
+        0xBB => '=',
+        0xBC => ',',
+        0xBD => '-',
+        _ => return None,
+    };
+    let wanted = format!("Cmd+{}{}{name}", if shift { "Shift+" } else { "" }, if alt { "Alt+" } else { "" });
+    MENU_ITEMS.iter().find(|(id, shortcut)| *shortcut == Some(wanted.as_str()) && !matches!(*id, "open-path" | "phone-viewing")).map(|(id, _)| *id)
+}
+
+/// A menu of the items named, in order; an empty name is a separator.
+fn menu_of(app: &AppHandle, id: &str, english: bool, items: &[&str]) -> tauri::Result<tauri::menu::Submenu<tauri::Wry>> {
+    let menu = tauri::menu::Submenu::with_id(app, id, label(id, english), true)?;
+    for id in items {
+        if id.is_empty() { menu.append(&tauri::menu::PredefinedMenuItem::separator(app)?)?; } else { menu.append(&item(app, id, english)?)?; }
+    }
+    Ok(menu)
+}
+
+/// The Format menu, the same on every system.
+pub fn format_menu(app: &AppHandle, english: bool) -> tauri::Result<tauri::menu::Submenu<tauri::Wry>> {
+    let menu = menu_of(app, "format", english, &[
+        "format-paragraph", "format-heading1", "format-heading2", "format-heading3", "format-heading4", "format-heading5", "format-heading6", "",
+        "format-bold", "format-italic", "format-strike", "format-inline-code", "",
+        "format-bullet", "format-ordered", "format-task", "format-quote", "format-code-block", "",
+        "format-link", "",
+    ])?;
+    menu.append(&menu_of(app, "transform", english, &["transform-upper", "transform-lower", "transform-title", "transform-cjk-spacing", "transform-full-punct", "transform-half-punct"])?)?;
+    Ok(menu)
+}
+
+/// The menu bar of a Windows window. Tauri's default menu is made for macOS: here the settings and Quit are in File.
+/// "Open Path…" is left out, since the file dialog of Windows takes a pasted path, and so is phone viewing, which
+/// Windows does not have yet.
+#[cfg(windows)]
+pub fn for_windows(app: &AppHandle, english: bool, recent: &tauri::menu::Submenu<tauri::Wry>) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::PredefinedMenuItem;
+    let file = menu_of(app, "menu-file", english, &[
+        "new", "new-window", "open", "open-folder", "", "save", "save-as", "recover-drafts", "close-tab", "",
+        "export-md", "export-text", "export-pdf", "export-html", "", "print", "", "preferences", "", "quit",
+    ])?;
+    file.insert(recent, 4)?;
+    let edit = tauri::menu::Submenu::with_id_and_items(app, "menu-edit", label("menu-edit", english), true, &[
+        &PredefinedMenuItem::cut(app, Some(label("cut", english)))?,
+        &PredefinedMenuItem::copy(app, Some(label("copy", english)))?,
+        &PredefinedMenuItem::paste(app, Some(label("paste", english)))?,
+        &PredefinedMenuItem::select_all(app, Some(label("select-all", english)))?,
+        &PredefinedMenuItem::separator(app)?,
+        &item(app, "find", english)?,
+    ])?;
+    let view = menu_of(app, "menu-view", english, &["toggle-reading", "toggle-source", "view-toolbar", "view-sidebar", "view-outline", "", "zoom-in", "zoom-out", "zoom-reset"])?;
+    tauri::menu::Menu::with_items(app, &[&file, &edit, &format_menu(app, english)?, &view])
 }
 
 /// The language the menu is in, without reading the settings file again.
@@ -259,6 +331,12 @@ fn relabel(item: &MenuItemKind<tauri::Wry>, english: bool) {
                 for child in &children { relabel(child, english); }
             }
         }
+        // Cut, copy and paste of the Windows menu bar have no id of ours; their text tells which they are.
+        #[cfg(windows)]
+        MenuItemKind::Predefined(item) => {
+            let Ok(text) = item.text() else { return };
+            if let Some(id) = ["cut", "copy", "paste", "select-all"].into_iter().find(|id| label(id, !english) == text) { let _ = item.set_text(label(id, english)); }
+        }
         _ => {}
     }
 }
@@ -321,6 +399,18 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    #[cfg(windows)]
+    #[test]
+    fn every_shortcut_is_found_by_its_key() {
+        for (id, shortcut) in MENU_ITEMS.iter().filter(|(id, _)| *id != "open-path") {
+            let Some(shortcut) = shortcut else { continue };
+            let key = match shortcut.chars().last().unwrap() { '=' => 0xBB, ',' => 0xBC, '-' => 0xBD, name => name as u32 };
+            assert_eq!(for_key(key, shortcut.contains("Shift"), shortcut.contains("Alt")), Some(*id));
+        }
+        // Copy and the page's own undo stay with the page.
+        assert!([b'C', b'V', b'X', b'A', b'Z'].iter().all(|key| for_key(*key as u32, false, false).is_none()));
+        assert_eq!(for_key(b'O' as u32, false, true), None);
+    }
     #[test]
     fn the_menu_is_set_again_only_when_the_kind_of_document_changes() {
         // The first report of a kind applies it; the same kind again, as on every window focus, does not.
@@ -341,11 +431,12 @@ mod tests {
 
     #[test]
     fn reading_mode_has_its_shortcut_and_both_labels() {
-        assert_eq!(accelerator("toggle-reading"), Some("Cmd+Shift+R"));
+        let command = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        assert_eq!(accelerator("toggle-reading"), Some(format!("{command}+Shift+R")));
         assert_eq!(label("toggle-reading", false), "阅读模式");
         assert_eq!(label("toggle-reading", true), "Reading Mode");
         // ⌘E stays with inline code; reading mode did not take it.
-        assert_eq!(accelerator("format-inline-code"), Some("Cmd+E"));
+        assert_eq!(accelerator("format-inline-code"), Some(format!("{command}+E")));
     }
 
     #[test]

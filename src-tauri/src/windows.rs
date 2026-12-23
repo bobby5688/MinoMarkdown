@@ -66,7 +66,7 @@ pub fn open_settings(app: &AppHandle, tab: Option<&str>) -> Result<(), String> {
         return window.set_focus().map_err(|_| "WINDOW_SHOW_FAILED".into());
     }
     let language = crate::settings::initial_language(app);
-    WebviewWindowBuilder::new(app, SETTINGS_WINDOW, WebviewUrl::App("index.html".into()))
+    let _settings = WebviewWindowBuilder::new(app, SETTINGS_WINDOW, WebviewUrl::App("index.html".into()))
         .title(settings_title(&language))
         .inner_size(720.0, 760.0)
         .min_inner_size(600.0, 420.0)
@@ -74,11 +74,16 @@ pub fn open_settings(app: &AppHandle, tab: Option<&str>) -> Result<(), String> {
         .visible(false)
         .build()
         .map_err(|_| "WINDOW_CREATE_FAILED")?;
+    // On Windows every window has its own menu bar, and this one has no document for it to act on.
+    #[cfg(windows)]
+    let _ = _settings.remove_menu();
     show_if_webview_stalls(app.clone(), SETTINGS_WINDOW.into());
     Ok(())
 }
 
-#[tauri::command]
+// Commands that make a window are async on Windows, where making one on the event loop waits forever for its webview.
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
 pub fn open_settings_window(app: AppHandle, window: WebviewWindow, tab: Option<String>) -> Result<(), String> {
     crate::require_workspace_window(&window)?;
     open_settings(&app, tab.as_deref())
@@ -114,6 +119,9 @@ fn external_url(raw: &str) -> Option<String> {
 pub fn open_external(window: WebviewWindow, url: String) -> Result<(), String> {
     crate::require_workspace_window(&window)?;
     let url = external_url(&url).ok_or("OUT_OF_SCOPE")?;
+    #[cfg(windows)]
+    return if crate::win32::open_url(&url) { Ok(()) } else { Err("IO_ERROR".into()) };
+    #[cfg(not(windows))]
     std::process::Command::new("/usr/bin/open").arg(url).spawn().map(|_| ()).map_err(|_| "IO_ERROR".into())
 }
 
@@ -142,7 +150,8 @@ pub fn show_workspace_window(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
 pub fn create_workspace_window(app: AppHandle, window: WebviewWindow, transfers: State<'_, TransferStore>, documents: State<'_, crate::documents::DocumentStore>, drafts: State<'_, crate::drafts::DraftClaims>, transfer: Option<serde_json::Value>) -> Result<String, String> {
     crate::require_workspace_window(&window)?;
     let field = |name: &str| transfer.as_ref().and_then(|value| value.get(name)).and_then(|value| value.as_str()).filter(|value| !value.is_empty()).map(str::to_owned);

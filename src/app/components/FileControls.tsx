@@ -11,7 +11,7 @@ export function FileControls({ workspace: w }: { workspace: DocumentWorkspace })
         <button type="button" className="control-button" onClick={() => void openDocument()} disabled={!desktop || busy}><FileText aria-hidden="true" />{t('打开文件')}</button>
         <button type="button" className="control-button" onClick={() => void newDocument()} disabled={busy}><Plus aria-hidden="true" />{t('新建')}</button>
         <span className="control-spacer" />
-        <button type="button" className="control-button save-button" onClick={() => void saveDocument()} disabled={!desktop || busy}><Save aria-hidden="true" />{t('保存')} <kbd>⌘S</kbd></button>
+        <button type="button" className="control-button save-button" onClick={() => void saveDocument()} disabled={!desktop || busy}><Save aria-hidden="true" />{t('保存')} <kbd>{t('⌘S')}</kbd></button>
         <details className="more-actions"><summary aria-label={t('文档更多操作')} title={t('文档更多操作')}><MoreHorizontal aria-hidden="true" /></summary><div className="more-actions-menu">
           <button type="button" onClick={() => void saveDocument(true)} disabled={!desktop || busy || !document.token}><Save aria-hidden="true" />{t('另存为')}</button>
           {document.mode === 'visual'

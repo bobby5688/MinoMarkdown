@@ -1,6 +1,8 @@
 import { isInlineImageData, localHtmlImagePath } from '../../core/markdown/htmlFragments'
+import { isWindows } from '../../core/platform'
 
-const prefix = 'mino-asset://localhost/'
+// WebView2 has no schemes of an app's own; Tauri answers for them under a host name instead.
+const prefix = isWindows ? 'http://mino-asset.localhost/' : 'mino-asset://localhost/'
 
 function encodeSegment(segment: string): string {
   // Parentheses and quotes would end or confuse a Markdown link destination.

@@ -20,6 +20,12 @@ mod text_encoding;
 mod positions;
 mod context_menu;
 mod pdf_export;
+#[cfg(windows)]
+mod win32;
+#[cfg(target_os = "macos")]
+mod cli;
+#[cfg(not(target_os = "macos"))]
+#[path = "cli_off.rs"]
 mod cli;
 mod default_app;
 // Phone viewing (T140–T142). The settings page of T142 turns it on.
@@ -32,7 +38,9 @@ mod remote;
 pub fn remote_dev_server(args: &[String]) -> Result<(), String> { remote::dev::run(args) }
 
 use tauri::{Emitter, Manager};
-use tauri::menu::{Menu, MenuItemKind, PredefinedMenuItem, Submenu};
+use tauri::menu::Submenu;
+#[cfg(not(windows))]
+use tauri::menu::{Menu, MenuItemKind, PredefinedMenuItem};
 
 pub(crate) fn is_workspace_window(label: &str) -> bool { label == "main" || label.starts_with("workspace-") }
 /// The first line of every command: only the app's own document windows may call it.
@@ -59,16 +67,109 @@ fn navigation_allowed(url: &tauri::Url, development: bool) -> bool {
     let entry = matches!(url.path(), "" | "/" | "/index.html");
     match url.scheme() {
         "tauri" => url.host_str() == Some("localhost") && entry,
+        // WebView2 shows the app's own pages under this address.
+        "http" if cfg!(windows) && url.host_str() == Some("tauri.localhost") => url.port().is_none() && entry,
         "http" if development => url.host_str() == Some("127.0.0.1") && url.port() == Some(1420) && entry,
         "about" => matches!(url.path(), "blank" | "srcdoc"),
         _ => false,
     }
 }
 
+/// Runs what makes a window. On Windows a window made inside an event handler waits forever for its webview, which
+/// needs the event loop that is waiting for it, so there it gets a thread of its own.
+fn off_the_event_loop(app: &tauri::AppHandle, work: impl FnOnce(&tauri::AppHandle) + Send + 'static) {
+    #[cfg(windows)]
+    {
+        let app = app.clone();
+        std::thread::spawn(move || work(&app));
+    }
+    #[cfg(not(windows))]
+    work(app);
+}
+
+/// Does what a menu item says, chosen in the menu or by its shortcut.
+fn menu_chosen(app: &tauri::AppHandle, id: &str) {
+    if id == "quit" {
+        for window in app.webview_windows().into_values().filter(|window| is_workspace_window(window.label())) {
+            let _ = app.emit_to(window.label(), "app-quit-requested", ());
+        }
+    } else if id == "new-window" {
+        off_the_event_loop(app, |app| { let _ = windows::create(app, &app.state::<windows::TransferStore>(), None); });
+    } else if let Some(rest) = id.strip_prefix(context_menu::PREFIX) {
+        // A right-click menu item never runs as the main-menu item of the same name (T105), and it goes
+        // to the window that showed the menu, which need not be the focused one.
+        if let Some((label, id)) = context_menu::target(rest) {
+            if app.get_webview_window(label).is_some() { context_menu::chosen(app, label, id); }
+        }
+    } else if matches!(id, "preferences" | "phone-viewing") {
+        // Opened from here and not through a document window, so the menu item also works while the
+        // settings window itself is in front. Phone Viewing opens its page (T142).
+        let id = id.to_owned();
+        off_the_event_loop(app, move |app| {
+            if windows::open_settings(app, (id == "phone-viewing").then_some("remote")).is_err() {
+                if let Some(window) = focused_workspace(app) { let _ = app.emit_to(window.label(), "menu-action", id); }
+            }
+        });
+    } else if id == "close-tab" && windows::settings_focused(app) {
+        // ⌘W closes the window in front: the settings window, not a document behind it.
+        windows::close_settings(app);
+    } else if let Some(window) = focused_workspace(app) {
+        let _ = app.emit_to(window.label(), "menu-action", id);
+    }
+}
+
+/// The shortcuts of the menu while the page has the keyboard, which is nearly always: WebView2 is another process, and
+/// the keys it gets never reach the message loop where Windows looks them up in the menu.
+#[cfg(windows)]
+unsafe fn menu_shortcuts(app: tauri::AppHandle, controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller) -> windows_core::Result<()> {
+    use webview2_com::{AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS}};
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut kind, mut key, mut status) = (Default::default(), 0, COREWEBVIEW2_PHYSICAL_KEY_STATUS::default());
+        args.KeyEventKind(&mut kind)?;
+        if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN { return Ok(()); }
+        args.VirtualKey(&mut key)?;
+        let Some(id) = win32::menu_modifiers().and_then(|(shift, alt)| native_menu::for_key(key, shift, alt)) else { return Ok(()) };
+        args.SetHandled(true)?;
+        args.PhysicalKeyStatus(&mut status)?;
+        // A key held down repeats; only zooming goes on with it.
+        if status.WasKeyDown.as_bool() && !id.starts_with("zoom-") { return Ok(()); }
+        // Not from inside the webview's own event, which the action may close.
+        let handle = app.clone();
+        std::thread::spawn(move || { let app = handle.clone(); let _ = handle.run_on_main_thread(move || menu_chosen(&app, id)); });
+        Ok(())
+    }));
+    controller.add_AcceleratorKeyPressed(&handler, &mut 0)
+}
+
 fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("mino-navigation")
         .on_navigation(|_webview, url| navigation_allowed(url, cfg!(debug_assertions)))
+        .on_webview_ready(|webview| {
+            // The browser's own keys would reload the page (Ctrl+R, F5) and lose what is not saved, or open its find
+            // bar and print dialog in place of the app's.
+            #[cfg(windows)]
+            let app = webview.app_handle().clone();
+            #[cfg(windows)]
+            let _ = webview.with_webview(move |webview| unsafe {
+                use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+                use windows_core::Interface;
+                let settings = webview.controller().CoreWebView2().and_then(|view| view.Settings()).and_then(|settings| settings.cast::<ICoreWebView2Settings3>());
+                if let Ok(settings) = settings { let _ = settings.SetAreBrowserAcceleratorKeysEnabled(false); }
+                let _ = menu_shortcuts(app, &webview.controller());
+            });
+            #[cfg(not(windows))]
+            let _ = webview;
+        })
         .build()
+}
+
+/// The files Windows starts the program with, or passes on when it is started again, go to the window in front.
+#[cfg(windows)]
+fn open_arguments(app: &tauri::AppHandle, args: &[String], folder: &std::path::Path) {
+    let urls: Vec<_> = args.iter().filter_map(|path| tauri::Url::from_file_path(folder.join(path)).ok()).collect();
+    let target = focused_workspace(app).map_or_else(|| "main".to_owned(), |window| window.label().to_owned());
+    if open_intents::enqueue_opened(&app.state::<open_intents::IntentStore>(), &urls, &target) { let _ = app.emit_to(target.as_str(), "open-intents-available", ()); }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -77,7 +178,14 @@ pub fn run() {
     // Started with arguments it is the command `mino export` (T150); Finder, the Dock and `open` pass none.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if cli::requested(&args) { cli::run(&args, context) }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // First of all plugins: a second start hands over its files and ends before it touches anything.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, folder| {
+        open_arguments(app, args.get(1..).unwrap_or_default(), std::path::Path::new(&folder));
+        if let Some(window) = focused_workspace(app) { let _ = window.unminimize(); let _ = window.set_focus(); }
+    }));
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(navigation_guard())
         .register_asynchronous_uri_scheme_protocol("mino-asset", |ctx, request, responder| {
@@ -94,8 +202,10 @@ pub fn run() {
         .manage(windows::TransferStore::default())
         .manage(windows::ActiveWindow::default())
         .manage(windows::SettingsTab::default())
-        .manage(ai::AiState::default())
-        .manage(remote::service::RemoteService::default())
+        .manage(ai::AiState::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(remote::service::RemoteService::default());
+    builder
         .setup(|app| {
             app.manage(documents::DocumentStore::new(app.path().app_data_dir()?));
             let handle = app.handle();
@@ -107,17 +217,29 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             native_menu::install_dock_menu(handle);
             // Phone viewing starts again when the user left it on (T142); otherwise nothing listens.
-            let remote_handle = handle.clone();
-            tauri::async_runtime::spawn(async move { remote_handle.state::<remote::service::RemoteService>().resume(&remote_handle).await });
+            #[cfg(target_os = "macos")]
+            {
+                let remote_handle = handle.clone();
+                tauri::async_runtime::spawn(async move { remote_handle.state::<remote::service::RemoteService>().resume(&remote_handle).await });
+            }
+            #[cfg(windows)]
+            {
+                let args: Vec<_> = std::env::args().skip(1).collect();
+                if let Ok(folder) = std::env::current_dir() { open_arguments(handle, &args, &folder); }
+            }
             Ok(())
         })
         .menu(|app| {
-            let menu = Menu::default(app)?;
             // The settings file is read once at launch; the menu is built in its language and remembers it.
             let english = settings::initial_language(app) == "en-US";
             native_menu::built_in(english);
             let recent_menu = Submenu::with_id(app, "open-recent", native_menu::label("open-recent", english), true)?;
             app.manage(recent::RecentMenu(recent_menu.clone()));
+            #[cfg(windows)]
+            return native_menu::for_windows(app, english, &recent_menu);
+            #[cfg(not(windows))]
+            {
+            let menu = Menu::default(app)?;
             for item in menu.items()? {
                 if let MenuItemKind::Submenu(submenu) = item {
                     let title = submenu.text()?;
@@ -180,67 +302,12 @@ pub fn run() {
                 }
             }
             let format_position = menu.items()?.iter().position(|item| matches!(item, MenuItemKind::Submenu(submenu) if submenu.text().is_ok_and(|title| title == "Edit" || title == "编辑"))).map_or(0, |index| index + 1);
-            let format_menu = Submenu::with_id_and_items(app, "format", native_menu::label("format", english), true, &[
-                &native_menu::item(app, "format-paragraph", english)?,
-                &native_menu::item(app, "format-heading1", english)?,
-                &native_menu::item(app, "format-heading2", english)?,
-                &native_menu::item(app, "format-heading3", english)?,
-                &native_menu::item(app, "format-heading4", english)?,
-                &native_menu::item(app, "format-heading5", english)?,
-                &native_menu::item(app, "format-heading6", english)?,
-                &PredefinedMenuItem::separator(app)?,
-                &native_menu::item(app, "format-bold", english)?,
-                &native_menu::item(app, "format-italic", english)?,
-                &native_menu::item(app, "format-strike", english)?,
-                &native_menu::item(app, "format-inline-code", english)?,
-                &PredefinedMenuItem::separator(app)?,
-                &native_menu::item(app, "format-bullet", english)?,
-                &native_menu::item(app, "format-ordered", english)?,
-                &native_menu::item(app, "format-task", english)?,
-                &native_menu::item(app, "format-quote", english)?,
-                &native_menu::item(app, "format-code-block", english)?,
-                &PredefinedMenuItem::separator(app)?,
-                &native_menu::item(app, "format-link", english)?,
-                &PredefinedMenuItem::separator(app)?,
-                &Submenu::with_id_and_items(app, "transform", native_menu::label("transform", english), true, &[
-                    &native_menu::item(app, "transform-upper", english)?,
-                    &native_menu::item(app, "transform-lower", english)?,
-                    &native_menu::item(app, "transform-title", english)?,
-                    &native_menu::item(app, "transform-cjk-spacing", english)?,
-                    &native_menu::item(app, "transform-full-punct", english)?,
-                    &native_menu::item(app, "transform-half-punct", english)?,
-                ])?,
-            ])?;
+            let format_menu = native_menu::format_menu(app, english)?;
             menu.insert(&format_menu, format_position)?;
             Ok(menu)
-        })
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == "quit" {
-                for window in app.webview_windows().into_values().filter(|window| is_workspace_window(window.label())) {
-                    let _ = app.emit_to(window.label(), "app-quit-requested", ());
-                }
-            } else if event.id().as_ref() == "new-window" {
-                let _ = windows::create(app, &app.state::<windows::TransferStore>(), None);
-            } else if let Some(rest) = event.id().as_ref().strip_prefix(context_menu::PREFIX) {
-                // A right-click menu item never runs as the main-menu item of the same name (T105), and it goes
-                // to the window that showed the menu, which need not be the focused one.
-                if let Some((label, id)) = context_menu::target(rest) {
-                    if app.get_webview_window(label).is_some() { context_menu::chosen(app, label, id); }
-                }
-            } else if matches!(event.id().as_ref(), "preferences" | "phone-viewing") {
-                // Opened from here and not through a document window, so the menu item also works while the
-                // settings window itself is in front. Phone Viewing opens its page (T142).
-                let id = event.id().as_ref();
-                if windows::open_settings(app, (id == "phone-viewing").then_some("remote")).is_err() {
-                    if let Some(window) = focused_workspace(app) { let _ = app.emit_to(window.label(), "menu-action", id); }
-                }
-            } else if event.id().as_ref() == "close-tab" && windows::settings_focused(app) {
-                // ⌘W closes the window in front: the settings window, not a document behind it.
-                windows::close_settings(app);
-            } else if let Some(window) = focused_workspace(app) {
-                let _ = app.emit_to(window.label(), "menu-action", event.id().as_ref());
             }
         })
+        .on_menu_event(|app, event| menu_chosen(app, event.id().as_ref()))
         .on_window_event(|window, event| {
             if !is_workspace_window(window.label()) { return; }
             if let tauri::WindowEvent::Destroyed = event {
@@ -343,14 +410,23 @@ pub fn run() {
             ai::ai_add_provider, ai::ai_remove_provider, ai::ai_list_models,
             ai::ai_chat,
             ai::ai_cancel,
-            remote::service::remote_view, remote::service::remote_indicator,
-            remote::service::remote_set_enabled, remote::service::remote_set_keep_awake,
-            remote::service::remote_pick_folder, remote::service::remote_share_open_folder, remote::service::remote_unshare_folder,
-            remote::service::remote_remove_device, remote::service::remote_set_password, remote::service::remote_set_share_open, remote::service::remote_set_allow_delete,
+            #[cfg(target_os = "macos")] remote::service::remote_view,
+            #[cfg(target_os = "macos")] remote::service::remote_indicator,
+            #[cfg(target_os = "macos")] remote::service::remote_set_enabled,
+            #[cfg(target_os = "macos")] remote::service::remote_set_keep_awake,
+            #[cfg(target_os = "macos")] remote::service::remote_pick_folder,
+            #[cfg(target_os = "macos")] remote::service::remote_share_open_folder,
+            #[cfg(target_os = "macos")] remote::service::remote_unshare_folder,
+            #[cfg(target_os = "macos")] remote::service::remote_remove_device,
+            #[cfg(target_os = "macos")] remote::service::remote_set_password,
+            #[cfg(target_os = "macos")] remote::service::remote_set_share_open,
+            #[cfg(target_os = "macos")] remote::service::remote_set_allow_delete,
         ])
         .build(context)
         .expect("failed to build Mino")
-        .run(|app, event| {
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            let (app, event) = (_app, _event);
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = event {
                 let target = focused_workspace(app).map(|window| window.label().to_owned()).unwrap_or_else(|| "main".into());
@@ -380,6 +456,9 @@ mod tests {
             "file:///etc/passwd", "mino-asset://localhost/x", "data:text/html,hi", "blob:tauri://localhost/1", "javascript:alert(1)", "ipc://localhost/cmd"] {
             assert!(!navigation_allowed(&url(bad), false), "{bad}");
         }
+        // WebView2's form of the same address, and only there.
+        assert_eq!(navigation_allowed(&url("http://tauri.localhost/"), false), cfg!(windows));
+        for bad in ["http://tauri.localhost/notes.md", "http://tauri.localhost:81/", "http://mino-asset.localhost/", "https://tauri.localhost/"] { assert!(!navigation_allowed(&url(bad), false), "{bad}"); }
         for bad in ["http://127.0.0.1:1421/", "http://localhost:1420/notes.md", "http://127.0.0.1:1420/docs/a.md"] { assert!(!navigation_allowed(&url(bad), true), "{bad}"); }
     }
 }

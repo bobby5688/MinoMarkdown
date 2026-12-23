@@ -52,9 +52,8 @@ mod tests {
         assert_eq!(ensure_dir(&data).unwrap(), data);
         fs::remove_dir(&data).unwrap();
         let outside = parent.join("outside"); fs::create_dir(&outside).unwrap();
-        #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&outside, &data).unwrap();
+            crate::fs::test_link(&outside, &data).unwrap();
             assert_eq!(ensure_dir(&data), Err("OUT_OF_SCOPE".into()));
             #[cfg(target_os = "macos")]
             {

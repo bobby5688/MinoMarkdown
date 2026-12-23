@@ -1,3 +1,5 @@
+import { wording } from '../core/platform'
+
 export type Language = 'zh-CN' | 'en-US'
 
 const english: Record<string, string> = {
@@ -442,7 +444,7 @@ const statusEnglish: [string, string][] = [
 ]
 
 export function translate(text: string, language: Language): string {
-  return language === 'en-US' ? english[text] ?? text : text
+  return language === 'en-US' ? wording.text(english[text] ?? text, true) : wording.text(text, false)
 }
 
 /** Translates a template such as `关闭 {name}` and then fills in its `{…}` placeholders. */
@@ -451,8 +453,8 @@ export function translateWith(template: string, language: Language, values: Reco
 }
 
 export function translateStatus(text: string, language: Language): string {
-  if (language === 'zh-CN') return text
+  if (language === 'zh-CN') return wording.status(text, false)
   let result = text
   for (const [source, target] of statusEnglish) result = result.replaceAll(source, target)
-  return result
+  return wording.status(result, true)
 }

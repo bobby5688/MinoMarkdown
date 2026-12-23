@@ -141,7 +141,7 @@ mod tests {
         fs::write(&md,b"hi").unwrap(); fs::write(&txt,b"hi").unwrap();
         // Text, source and PDF files are documents too (T81).
         for name in ["novel.txt", "config.yaml", "manual.pdf"] { assert!(kind_for(&root.join(name)) == Some(Kind::Document), "{name}"); }
-        std::os::unix::fs::symlink(&md, root.join("link.md")).unwrap();
+        crate::fs::test_link(&md, root.join("link.md")).unwrap();
         let store = IntentStore::default();
         assert!(enqueue(&store,md.clone(),false,"main"));
         assert!(!enqueue(&store,md.clone(),false,"main"));
@@ -151,7 +151,7 @@ mod tests {
         let nested = root.join("notes"); fs::create_dir(&nested).unwrap();
         assert!(enqueue(&store,nested.clone(),true,"main"));
         assert!(!enqueue(&store,nested.clone(),true,"main"));
-        std::os::unix::fs::symlink(&nested,root.join("linked-folder")).unwrap();
+        crate::fs::test_link(&nested,root.join("linked-folder")).unwrap();
         assert!(!enqueue(&store,root.join("linked-folder"),true,"main"));
         assert_eq!(store.queue.lock().unwrap().get("main").unwrap().len(),2);
         fs::remove_dir_all(root).unwrap();

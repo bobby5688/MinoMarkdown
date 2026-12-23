@@ -86,7 +86,8 @@ export default defineConfig({
   worker: { format: 'es', plugins: () => [workerWithoutDom()] },
   // The package's `browser` build decodes entities with `document.createElement`, which does not exist in a
   // worker: the analysis worker then failed while loading and every analysis ran on the main thread (T77).
-  resolve: { alias: [{ find: /^decode-named-character-reference$/, replacement: new URL('./node_modules/decode-named-character-reference/index.js', import.meta.url).pathname }] },
+  // On Windows the pathname of a file URL has a slash before the drive letter.
+  resolve: { alias: [{ find: /^decode-named-character-reference$/, replacement: new URL('./node_modules/decode-named-character-reference/index.js', import.meta.url).pathname.replace(/^\/(?=[A-Za-z]:)/, '') }] },
   clearScreen: false,
   server: { host: '127.0.0.1', port: 1420, strictPort: true },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],

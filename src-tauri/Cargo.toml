@@ -22,8 +22,7 @@ pulldown-cmark = { version = "=0.13.6", default-features = false }
 percent-encoding = "=2.3.2"
 tauri = { version = "=2.12.4", features = [] }
 tauri-plugin-dialog = "2"
-mino-remote-protocol = { path = "../crates/remote-protocol", features = ["tls"] }
-# HTTP for the AI assistant. TLS comes from macOS (Secure Transport) and uses the system trust store.
+# HTTP for the AI assistant. TLS comes from the system (Secure Transport on macOS, SChannel on Windows) and uses the system trust store.
 ureq = { version = "=3.5.1", default-features = false, features = ["native-tls-no-default"] }
 encoding_rs = "=0.8.42"
 chardetng = "=1.0.0"
@@ -40,6 +39,7 @@ objc2-foundation = { version = "=0.3.2", features = ["NSFileManager", "NSURL", "
 core-foundation = "=0.10.1"
 security-framework = { version = "=3.7.0", default-features = false }
 # Phone viewing (T141): a TLS server on the local network. All from crates.io; ring is built from its source.
+mino-remote-protocol = { path = "../crates/remote-protocol", features = ["tls"] }
 hyper = { version = "=1.12.0", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 http-body-util = "=0.1.5"
@@ -48,6 +48,15 @@ rustls = { version = "=0.23.48", default-features = false, features = ["ring", "
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
 rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "ring"] }
 ring = "=0.17.14"
+
+# The Windows build (win32.rs): safe replacement of files, the Recycle Bin, Credential Manager, fonts, the clipboard.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The settings of the webview Tauri made; the versions are those wry uses.
+webview2-com = "=0.39.1"
+windows-core = "=0.62.2"
+# Opening a file from Explorer starts the program again; the running one takes the file over.
+tauri-plugin-single-instance = "=2.5.5"
 
 # Debug info goes to a separate dSYM beside the binary and stays out of the app bundle.
 [profile.release]

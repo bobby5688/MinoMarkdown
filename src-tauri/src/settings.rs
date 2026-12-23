@@ -90,12 +90,16 @@ impl Default for Settings {
     fn default() -> Self { Self { schema_version: 1, theme: "system".into(), sidebar_width: 230, outline_width: default_outline_width(), ai_width: default_ai_width(), window_width: 1100, window_height: 760, show_file_toolbar: false, editor_width: default_editor_width(), language: default_language(), editor_font_size: 16, editor_line_height: default_editor_line_height(), show_sidebar: default_show_sidebar(), show_outline: false, auto_save: false, auto_save_seconds: default_auto_save_seconds(), restore_session: false, day_theme: "white".into(), night_theme: "dark".into(), cjk_font: default_font(), latin_font: default_font(), code_font: default_font(), code_colors: default_auto(), code_custom_colors: CodeCustomColors::default(), paragraph_spacing: default_paragraph_spacing(), measure: "36".into(), text_align: default_text_align(), first_line_indent: false, table_style: default_table_style(), layout: default_layout(), cjk_emphasis: default_emphasis(), quote_style: default_auto(), paper_pattern: default_paper_pattern(), diagram_style: default_diagram_style(), diagram_line: default_auto(), diagram_curve: default_auto(), diagram_fill: default_auto(), diagram_colors: default_auto(), diagram_custom_colors: Default::default(), diagram_font: default_auto(), texture_strength: default_texture_strength(), latin_layout: default_latin_layout(), image_captions: true, focus_mode: false, image_dimming: true, open_in_reading_mode: true, export_style: default_export_style(), pdf_mode: default_pdf_mode(), page_size: default_page_size(), page_margin: default_page_margin() } }
 }
 impl Settings {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn english(&self) -> bool { self.language == "en-US" }
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn page_size(&self) -> &str { &self.page_size }
     /// The same settings with the page drawn in this style, day and night, for one export (T151).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn in_style(self, id: &str) -> Self { Self { theme: id.into(), export_style: default_export_style(), ..self } }
 }
 /// The settings saved in an app data directory, or the defaults; nothing is created (T151).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn saved_in(app_data: &Path) -> Settings {
     std::fs::canonicalize(app_data).map(|directory| read_at(&directory.join("settings.json"))).unwrap_or_default()
 }
@@ -184,10 +188,12 @@ pub(crate) fn reading_of(settings: &Settings) -> serde_json::Value {
 }
 
 /// The reading settings as saved now, or the defaults.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn reading_settings(app: &AppHandle) -> serde_json::Value { reading_of(&path(app).map(|file| read_at(&file)).unwrap_or_default()) }
 
 /// The defaults, for the development server that runs without the app (T141).
 #[cfg(debug_assertions)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn default_reading() -> serde_json::Value { reading_of(&Settings::default()) }
 
 #[tauri::command(async)]
@@ -449,12 +455,11 @@ mod tests {
         for good in ["PingFang SC", "方正书宋 GBK", "Avenir Next"] { assert!(is_system_family_name(good), "{good}"); assert!(is_font_choice(&format!("sys:{good}"))); }
         for bad in ["", " Lead", "a'b", "a\"b", "a,b", "a;b", "a{b", "a<b", "a\\b", "x\ty"] { assert!(!is_system_family_name(bad), "{bad}"); }
     }
-    #[cfg(unix)]
     #[test]
     fn linked_settings_are_ignored() {
         let dir = crate::fs::test_dir("settings-link");
         fs::write(dir.join("outside.json"), br#"{"schemaVersion":1,"theme":"dark","sidebarWidth":300,"windowWidth":1100,"windowHeight":760}"#).unwrap();
-        std::os::unix::fs::symlink(dir.join("outside.json"), dir.join("settings.json")).unwrap();
+        crate::fs::test_link(dir.join("outside.json"), dir.join("settings.json")).unwrap();
         assert_eq!(read_at(&dir.join("settings.json")), Settings::default());
         fs::remove_dir_all(dir).unwrap();
     }

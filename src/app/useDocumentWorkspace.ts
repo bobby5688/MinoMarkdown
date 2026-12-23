@@ -15,6 +15,7 @@ import type { EditorAdapter as EditorInstance, PendingAsset, ToolbarState } from
 import { EditorPool } from '../features/editor/editorPool'
 import { isExternalHref, safeLinkHref } from '../features/editor/linkSafety'
 import { isAssetUrl, relativeFromAssetUrl } from '../features/editor/assetUrl'
+import { commandHeld, isWindows } from '../core/platform'
 import { beginSave, clearExternalConflict, createSession, discardChanges, editSession, externalConflict, isDirty, saveCanceled, saveFailed, saveSucceeded, withGeneration, type DocumentSession } from '../features/document/session'
 import { mayLeaveDocument, type UnsavedAction } from '../features/document/lifecycle'
 import { createDraftScheduler, type DraftScheduler } from '../features/document/draftScheduler'
@@ -1016,9 +1017,9 @@ export function useDocumentWorkspace() {
   }, [desktop, style.id])
 
   // There is no system title bar (titleBarStyle Overlay): the traffic lights sit on the app's top row, which leaves
-  // room for them. In full screen macOS hides them, and the room goes away.
+  // room for them. In full screen macOS hides them, and the room goes away. Windows keeps its own title bar.
   useEffect(() => {
-    if (!desktop) return
+    if (!desktop || isWindows) return
     const root = window.document.documentElement
     const current = getCurrentWindow()
     let alive = true
@@ -1938,7 +1939,8 @@ export function useDocumentWorkspace() {
         setStatus(printed ? `已交给打印${omitted}` : '已取消打印')
       }
     } catch (error) {
-      setStatus(errorText(error))
+      // A notice and not the status line, which reading mode does not show.
+      setNotice({ kind: 'error', message: errorText(error) })
     } finally {
       if (snapshotId) await invoke('release_snapshot', { snapshotId }).catch(() => undefined)
       releaseBusy()
@@ -2622,15 +2624,22 @@ export function useDocumentWorkspace() {
     setTablePicker({ x: rect.left, y: rect.bottom })
   }
 
+  /** The address of the link that was clicked, which the webview itself then no longer follows. */
+  function takeLink(event: MouseEvent<HTMLElement>): string | null {
+    const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null
+    if (anchor) event.preventDefault()
+    return anchor && anchor.getAttribute('href')
+  }
+
+  function followLink(event: MouseEvent<HTMLElement>, href: string) {
+    if (commandHeld(event) || !isExternalHref(href)) linkOpenRef.current(href)
+  }
+
   function onPreviewClick(event: MouseEvent<HTMLDivElement>) {
-    const target = event.target
-    if (!(target instanceof Element)) return
-    const anchor = target.closest<HTMLAnchorElement>('a[href]')
-    if (!anchor) return
-    event.preventDefault()
-    const href = anchor.getAttribute('href') ?? ''
+    const href = takeLink(event)
+    if (href === null) return
     if (!href.startsWith('#')) {
-      if (event.metaKey || !isExternalHref(href)) linkOpenRef.current(href)
+      followLink(event, href)
       return
     }
     let id: string
@@ -2645,15 +2654,9 @@ export function useDocumentWorkspace() {
    * and a jump to `#…` has no target there, so it does nothing.
    */
   function onAnswerClick(event: MouseEvent<HTMLElement>) {
-    const target = event.target
-    if (!(target instanceof Element)) return
-    const anchor = target.closest<HTMLAnchorElement>('a[href]')
-    if (!anchor) return
-    event.preventDefault()
-    if (event.type !== 'click') return
-    const href = anchor.getAttribute('href') ?? ''
-    if (href.startsWith('#')) return
-    if (event.metaKey || !isExternalHref(href)) linkOpenRef.current(href)
+    const href = takeLink(event)
+    if (href === null || event.type !== 'click' || href.startsWith('#')) return
+    followLink(event, href)
   }
 
   async function switchToVisual() {

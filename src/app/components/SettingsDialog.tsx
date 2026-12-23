@@ -273,7 +273,12 @@ function useDialogDrag(open: boolean) {
 function DefaultAppRow({ workspace: w }: { workspace: SettingsHost }) {
   const { defaultApp, t } = w
   const { state, busy, error, check, claim } = defaultApp
-  useEffect(check, [])
+  useEffect(() => {
+    check()
+    // The choice may be made in the system's settings, as it always is on Windows; ask again when the user comes back.
+    window.addEventListener('focus', check)
+    return () => window.removeEventListener('focus', check)
+  }, [])
   const note = error === 'NOT_BUNDLED' ? t('开发版本不能设为默认应用，请在安装到“应用程序”的 Mino 里设置')
     : error ? t('macOS 没有接受这次设置；也可以在 Finder 里选中一个 .md 文件，用“显示简介”的“打开方式”修改')
     : state?.isDefault ? t('双击 .md 和 .markdown 文件会用 Mino 打开')

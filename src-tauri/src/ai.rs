@@ -1,9 +1,9 @@
 //! OpenAI-compatible chat. Every request leaves from Rust, so the webview needs no network access.
 //! The API key lives in the macOS Keychain and never reaches `ai.json`, error codes or events.
 use crate::fs::app_data::{load_record, record_path, save_record};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use crate::keychain::KeychainStore;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
 use crate::keychain::MemoryStore;
 use crate::keychain::SecretStore;
 use serde::{Deserialize, Serialize};
@@ -352,9 +352,9 @@ struct InFlight {
 
 impl Default for AiState {
     fn default() -> Self {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let secrets: Box<dyn SecretStore> = Box::new(KeychainStore { service: KEYCHAIN_SERVICE, error: KEYCHAIN_ERROR });
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let secrets: Box<dyn SecretStore> = Box::new(MemoryStore::default());
         Self { secrets, requests: Mutex::new(HashMap::new()), http_threads: Arc::default() }
     }
@@ -1441,12 +1441,11 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn linked_config_is_ignored() {
         let dir = temp_dir("link");
         fs::write(dir.join("outside.json"), br#"{"schemaVersion":1,"enabled":true,"consented":true}"#).unwrap();
-        std::os::unix::fs::symlink(dir.join("outside.json"), dir.join("ai.json")).unwrap();
+        crate::fs::test_link(dir.join("outside.json"), dir.join("ai.json")).unwrap();
         assert_eq!(read_at(&dir.join("ai.json")), AiConfig::default());
         fs::remove_dir_all(dir).unwrap();
     }

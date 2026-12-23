@@ -25,12 +25,12 @@ impl DocumentBackups {
 /// The original name makes a copy easy to find in Finder. Hash the full path, including the file
 /// name, so two folders' README.md files (even with identical contents) have independent lifetimes.
 fn backup_name(path: &Path) -> OsString {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    let hash = super::sha256_hex(path.as_os_str().as_bytes());
-    let name = path.file_name().unwrap_or_default().as_bytes();
+    let hash = super::sha256_hex(path.as_os_str().as_encoded_bytes());
+    let name = path.file_name().unwrap_or_default().as_encoded_bytes();
     let mut bytes = super::atomic_write::short_stem(name, 255 - 1 - hash.len() - ".bak".len());
     bytes.extend_from_slice(format!("-{hash}.bak").as_bytes());
-    OsString::from_vec(bytes)
+    // The name is whole or was cut into valid UTF-8, and only ASCII is added to it.
+    unsafe { OsString::from_encoded_bytes_unchecked(bytes) }
 }
 
 #[cfg(target_os = "macos")]
@@ -150,22 +150,82 @@ mod macos {
     }
 }
 
+/// The same where a folder cannot be held open (Windows): files are named by their paths in the app's own folder.
 #[cfg(not(target_os = "macos"))]
-impl DocumentBackups {
-    pub(crate) fn trash(&self, _path: &Path, change: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-        change()
+mod portable {
+    use super::*;
+    use std::{fs::{self, File}, sync::atomic::{AtomicU64, Ordering}};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    fn regular(path: &Path) -> bool { fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) }
+
+    impl DocumentBackups {
+        fn existing(&self) -> Option<PathBuf> {
+            self.root(false).ok().filter(|root| fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()))
+        }
+
+        pub(crate) fn stage(&self, path: &Path, source: &mut File, expected: &str) -> Result<StagedBackup, String> {
+            let root = self.root(true).and_then(|root| crate::fs::app_data::ensure_dir(&root)).map_err(|_| "BACKUP_FAILED")?;
+            let temp = root.join(format!(".mino-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let mut file = File::create_new(&temp).map_err(|_| "BACKUP_FAILED")?;
+            let copy = StagedBackup { name: root.join(backup_name(path)), temp, root };
+            if crate::fs::copy_and_hash(source, &mut file).map_err(|_| "BACKUP_FAILED")? != expected { return Err("CONFLICT".into()); }
+            file.sync_all().map_err(|_| "BACKUP_FAILED")?;
+            Ok(copy)
+        }
+
+        pub(crate) fn relocate(&self, old: &Path, new: &Path) {
+            if old == new { return; }
+            let Some(root) = self.existing() else { return };
+            crate::fs::visit_files(new, |path| {
+                let Some(before) = crate::documents::moved_path(path, new, old) else { return };
+                let from = root.join(backup_name(&before));
+                if regular(&from) { let _ = crate::fs::rename_new(&from, &root.join(backup_name(path))); }
+            });
+        }
+
+        pub(crate) fn trash(&self, path: &Path, change: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+            let Some(root) = self.existing() else { return change() };
+            let mut copies = Vec::new();
+            crate::fs::visit_files(path, |file| {
+                let copy = root.join(backup_name(file));
+                if regular(&copy) { copies.push(copy); }
+            });
+            change()?;
+            for copy in copies { if regular(&copy) { let _ = fs::remove_file(copy); } }
+            Ok(())
+        }
     }
 
-    pub(crate) fn save(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
-        use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
-        let root = super::app_data::ensure_dir(&self.root(true)?)?;
-        let name = root.join(backup_name(path));
-        if fs::symlink_metadata(&name).is_ok_and(|meta| !meta.is_file()) { return Err("BACKUP_FAILED".into()); }
-        let temp = name.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|_| "BACKUP_FAILED")?;
-        let result = file.write_all(bytes).and_then(|_| file.sync_all()).and_then(|_| fs::rename(&temp, name));
-        if result.is_err() { let _ = fs::remove_file(temp); }
-        result.map_err(|_| "BACKUP_FAILED".into())
+    pub(crate) struct StagedBackup { root: PathBuf, name: PathBuf, temp: PathBuf }
+
+    impl StagedBackup {
+        /// Publish the copy, then replace the document. The backup it takes the place of is set aside until that
+        /// has worked, so a failed save leaves the earlier backup as it was.
+        pub(crate) fn publish(self, replace: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+            let aside = self.temp.with_extension("previous");
+            let held = match fs::symlink_metadata(&self.name) {
+                Ok(meta) if meta.is_file() => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                _ => return Err("BACKUP_FAILED".into()),
+            };
+            if held { crate::fs::rename_new(&self.name, &aside).map_err(|_| "BACKUP_FAILED")?; }
+            let published = crate::fs::rename_new(&self.temp, &self.name).and_then(|()| crate::fs::sync_directory(&self.root)).map_err(|_| "BACKUP_FAILED".to_string());
+            let result = published.and_then(|()| replace());
+            if result.is_ok() {
+                if held { let _ = fs::remove_file(&aside); }
+            } else {
+                // Taken back under the temporary name, which is cleaned up. If that fails, both copies stay.
+                let _ = crate::fs::rename_new(&self.name, &self.temp);
+                if held { let _ = crate::fs::rename_new(&aside, &self.name); }
+            }
+            result
+        }
+    }
+
+    impl Drop for StagedBackup {
+        fn drop(&mut self) { let _ = fs::remove_file(&self.temp); }
     }
 }
 

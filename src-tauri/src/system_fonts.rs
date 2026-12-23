@@ -28,7 +28,10 @@ fn installed_families() -> Vec<String> {
     array.iter().map(|name| name.to_string()).collect()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn installed_families() -> Vec<String> { crate::win32::font_families() }
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn installed_families() -> Vec<String> { Vec::new() }
 
 #[tauri::command(async)]

@@ -15,7 +15,7 @@
 - **在手机上接着读**：打开“手机查看”后，同一个 Wi‑Fi 里的 Android 手机可以用“Mino 阅读”读你共享的文件夹，排版与电脑上一致，读过的文件离线也能看。
 - **默认离线**：AI 助手和手机查看是仅有的会联网的功能，都默认关闭；你的文档只留在你自己的电脑上。
 
-> **平台**：Mino 基于 Tauri 2，前端和大部分 Rust 代码本身是跨平台的，Rust 部分也为非 macOS 平台写了替代实现，理论上可以在 Windows 和 Linux 上构建。但目前**只在 Apple Silicon（M4）的 macOS 上编译和使用过**，Windows 与 Linux 从未编译过，构建脚本也只接受 arm64 的 Mac。导出 PDF 与打印、用钥匙串保存 API 密钥、列出系统字体、Finder 集成等是 macOS 专用实现，换到其他平台会缺失或降级。
+> **平台**：Mino 主要在 Apple Silicon 的 macOS 上开发和使用。Windows 10/11（x64）可以从源码构建，核心功能（打开、编辑、保存、文件夹、草稿、HTML 导出、AI 助手）可用；导出 PDF、打印、手机查看和命令行导出[暂不支持](#在-windows-上构建)。Linux 没有编译过。
 
 ![用羊皮卷风格阅读一篇文档：左侧是文件栏，上方是标签页，右侧是大纲、字体、AI、日夜和编辑按钮](doc/images/readme-reading.jpg)
 
@@ -120,6 +120,21 @@ npm run archcheck   # 确认 Node、Rust 和 Tauri CLI 都是 arm64
 Android 版“Mino 阅读”另需 Android SDK、NDK、Java 17 和 `rustup target add aarch64-linux-android`，用 `mobile/build-android.sh` 构建，产物在 `mobile/dist-apk/`（设置了 `MINO_ANDROID_SIGNING_DIR` 时用其中的密钥签成发布包，否则是调试包），用 `adb install` 装到手机上。
 
 `./install.sh` 会先调用 `./build.sh` 做一次干净的 release 构建，再把 `Mino.app` 安装到 `/Applications`（替换已安装的版本；若 Mino 正在运行，会先请它正常退出，你可以在提示里保存文档），然后打开它，最后调用 `./clean.sh` 删除全部编译产物。它不改版本号，也不提交或推送。只想得到安装包而不安装时，运行 `./build.sh`，产物是 `src-tauri/target/release/bundle/macos/Mino.app` 和 `dist-package/` 里的 ZIP。
+
+### 在 Windows 上构建
+
+需要 Windows 10/11（x64）、Node.js ≥ 22、Rust（MSVC 工具链）、Visual Studio 2022 生成工具的“使用 C++ 的桌面开发”，以及 WebView2 运行时（Windows 11 自带）。在 PowerShell 里运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1   # 产物：src-tauri\target\release\bundle\nsis\Mino_<版本>_x64-setup.exe
+npm run tauri -- dev                                 # 开发调试
+```
+
+安装包没有签名，SmartScreen 可能提示未知发布者。与 macOS 版的差别：
+
+- 快捷键用 `Ctrl` 代替 `⌘`、`Alt` 代替 `⌥`；API 密钥存放在 Windows 凭据管理器，删除的文件进回收站，上一版备份在 `%APPDATA%\app.mino.markdown\backups\`。
+- 暂不支持导出 PDF、打印、手机查看、命令行导出和“打开路径”。要 PDF 可以先导出 HTML，再用浏览器打印。
+- 只有 `.md` 和 `.markdown` 与 Mino 关联；是否设为默认应用要在系统设置里选。
 
 ### 第一次使用
 
