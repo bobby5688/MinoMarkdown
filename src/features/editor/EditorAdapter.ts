@@ -1,4 +1,5 @@
 import { Crepe, CrepeFeature } from '@milkdown/crepe'
+import { imageBlockSchema } from '@milkdown/kit/component/image-block'
 import { insertImageCommand } from '@milkdown/kit/preset/commonmark'
 import { callCommand, getMarkdown, insert } from '@milkdown/kit/utils'
 import { commandsCtx, editorViewCtx, inputRulesCtx, nodeViewCtx, prosePluginsCtx, remarkStringifyOptionsCtx } from '@milkdown/kit/core'
@@ -18,6 +19,7 @@ import { rewriteImageUrls } from '../export/snapshot'
 import { rewriteImageUrlsAsync } from '../../core/markdown/analysisClient'
 import { safeTextHandler } from './markdownStringify'
 import { literalLinkHandler, withLiteralLinks } from './literalLinks'
+import { withImageAlt } from './imageBlock'
 import { htmlNodeView } from './htmlFragments'
 import { renderMermaidPreview } from '../diagrams/mermaid'
 import { remarkDemoteCurrencyPlugin } from './mathEditor'
@@ -129,6 +131,7 @@ export class EditorAdapter {
       ctx.set(remarkGFMPlugin.options.key, GFM_OPTIONS)
       ctx.update(prosePluginsCtx, (plugins) => plugins.concat(findPlugin, numericColumnsPlugin, alertsPlugin, htmlLayoutPlugin, focusPlugin, proseKeymap({ 'Alt-ArrowUp': moveBlock(-1), 'Alt-ArrowDown': moveBlock(1), 'Mod-Shift-d': duplicateBlock })))
       ctx.update(linkSchema.key, withLiteralLinks)
+      ctx.update(imageBlockSchema.key, withImageAlt)
       // Raw HTML in a known subset is drawn (see htmlFragments.ts); the node keeps its source untouched.
       ctx.update(nodeViewCtx, (views) => views.concat([['html', (node) => htmlNodeView(String(node.attrs.value ?? ''), assetKeyOf())]]))
       ctx.update(remarkStringifyOptionsCtx, (options) => ({

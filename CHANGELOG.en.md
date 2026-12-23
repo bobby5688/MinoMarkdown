@@ -16,6 +16,7 @@ What changed in Mino for the people who use it, by version. Versions follow [Sem
 
 ### Fixed
 
+- Editing and saving a document no longer loses the description of an image on a line of its own (`![Chart](a.png)` was written as `![1.00](a.png)`). A resized image is written as `![Chart|0.50](a.png)`. A description already replaced by `1.00` cannot be recovered, but is no longer shown as a caption.
 - A font an export cannot read is no longer embedded as a web page (Tauri answers an unknown path with the entry page).
 
 ## 1.1.0 — 2026-11-21
