@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Writes the sample files for T81-T89 into tests/fixtures/formats and prints their manifest entries.
+"""Writes the sample files for T81-T89 and T155 into tests/fixtures/formats and prints their manifest entries.
 
 The files are small and deterministic: running this again produces the same bytes. `--check` compares the
 files on disk with what would be written and exits 1 on any difference.
 """
-import hashlib, json, sys
+import hashlib, json, struct, sys, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent / 'tests' / 'fixtures'
@@ -120,6 +120,19 @@ def scanned_pdf() -> bytes:
     return pdf(objects)
 
 
+def sample_png(width=96, height=64) -> bytes:
+    """A small RGBA picture: a gradient with a transparent corner. The pixel data is stored, not compressed, so the
+    bytes do not depend on the zlib that runs this."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data))
+    rows = b''.join(b'\x00' + b''.join(bytes((x * 255 // (width - 1), y * 255 // (height - 1), 160, 0 if x + y < 24 else 255)) for x in range(width)) for y in range(height))
+    stored = b'\x78\x01\x01' + struct.pack('<HH', len(rows), len(rows) ^ 0xffff) + rows + struct.pack('>I', zlib.adler32(rows))
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)) + chunk(b'IDAT', stored) + chunk(b'IEND', b'')
+
+
+SVG_FILE = '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">\n  <rect width="320" height="200" rx="12" fill="#f4efe4"/>\n  <circle cx="100" cy="100" r="56" fill="#c8553d"/>\n  <text x="180" y="108" font-size="24" fill="#333">灯塔</text>\n  <script>window.hacked = true</script>\n</svg>\n'
+
+
 FILES = {
     'novel-utf8.txt': (NOVEL.encode('utf-8'), ['UTF-8, LF', 'volume / chapter / prologue / epilogue titles', 'Markdown and HTML characters that must stay text']),
     'novel-gb18030.txt': (NOVEL.replace('\n', '\r\n').encode('gb18030'), ['GB18030 (GBK) bytes', 'CRLF']),
@@ -136,6 +149,9 @@ FILES = {
     'sample.pdf': (sample_pdf(), ['3 pages of two sizes', 'standard font without embedding', 'CJK text through a predefined CMap', 'nested bookmarks', 'external and internal link']),
     'scanned.pdf': (scanned_pdf(), ['2 pages without a text layer']),
     'archive-named.txt': (b'PK\x03\x04\x14\x00\x00\x00\x08\x00' + bytes(range(32)) * 4, ['binary content behind a text extension: UNSUPPORTED_FORMAT']),
+    'sample.png': (sample_png(), ['96 x 64 RGBA', 'transparent corner over the checkerboard']),
+    'sample.svg': (SVG_FILE.encode('utf-8'), ['SVG with a size', 'a script that must never run: shown as an image only']),
+    'not-an-image.png': (b'This file has a PNG extension but is plain text.\n', ['text behind an image extension: UNSUPPORTED_FORMAT']),
     'not-a.pdf': (b'This file has a PDF extension but no PDF header.\n', ['text behind a PDF extension: UNSUPPORTED_FORMAT']),
 }
 

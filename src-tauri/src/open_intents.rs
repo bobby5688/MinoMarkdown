@@ -21,12 +21,11 @@ pub struct IntentSummary { token: String, name: String, kind: &'static str }
 #[serde(rename_all = "camelCase")]
 pub struct ImageIntent { name: String, mime: &'static str, staged: String }
 
+/// An image the editor can take in (`asset_mime`) is `Image`: dropped on a window it goes into the document in
+/// front, or opens on its own when that document cannot hold it (`open_intent_document`). Every other supported
+/// file, the other image formats among them, is a document.
 fn kind_for(path: &Path) -> Option<Kind> {
-    match path.extension().and_then(|e| e.to_str())?.to_ascii_lowercase().as_str() {
-        _ if crate::file_kinds::DocumentKind::of(path).is_some() => Some(Kind::Document),
-        _ if mime_for(path).is_some() => Some(Kind::Image),
-        _ => None,
-    }
+    if mime_for(path).is_some() { Some(Kind::Image) } else { crate::file_kinds::DocumentKind::of(path).map(|_| Kind::Document) }
 }
 /// The same table as for images beside a document, asked by extension alone.
 fn mime_for(path: &Path) -> Option<&'static str> { path.extension().and_then(|extension| extension.to_str()).and_then(crate::documents::asset_mime) }
@@ -48,9 +47,10 @@ fn hold(store: &IntentStore, path: PathBuf, kind: Kind, owner: &str) -> Result<S
     pending.insert(token.clone(), Intent { path, kind, owner: owner.into(), at: Instant::now() });
     Ok(token)
 }
-fn enqueue(store: &IntentStore, path: PathBuf, allow_image: bool, owner: &str) -> bool {
+fn enqueue(store: &IntentStore, path: PathBuf, dropped: bool, owner: &str) -> bool {
     let Ok((path, kind)) = inspect(&path) else { return false };
-    if kind == Kind::Image && !allow_image { return false }
+    // An image opened from Finder is shown (T155); only a dropped one may go into a document.
+    let kind = if kind == Kind::Image && !dropped { Kind::Document } else { kind };
     let Ok(mut recent) = store.recent_events.lock() else { return false };
     recent.retain(|_, at| at.elapsed() < Duration::from_secs(2));
     let event_key = (owner.to_owned(), path.clone());
@@ -78,7 +78,7 @@ pub fn enqueue_dropped(store: &IntentStore, paths: &[PathBuf], owner: &str) -> b
 /// no queue, and asking for the same path twice is no repeat of one event.
 pub fn enqueue_typed(store: &IntentStore, path: &Path, owner: &str) -> Result<IntentSummary, String> {
     let (path, kind) = inspect(path)?;
-    if kind == Kind::Image { return Err("UNSUPPORTED_FILE_TYPE".into()); }
+    let kind = if kind == Kind::Image { Kind::Document } else { kind };
     Ok(summary(hold(store, path.clone(), kind, owner)?, &path, kind))
 }
 fn summary(token: String, path: &Path, kind: Kind) -> IntentSummary {
@@ -111,7 +111,8 @@ pub fn open_intent_workspace(window: WebviewWindow, intents: State<'_, IntentSto
 pub fn open_intent_document(window: WebviewWindow, intents: State<'_, IntentStore>, documents: State<'_, DocumentStore>, token: String) -> Result<OpenDocument, String> {
     crate::require_workspace_window(&window)?;
     let intent = take_intent(&intents, &token, window.label())?;
-    if intent.kind != Kind::Document { return Err("OUT_OF_SCOPE".into()); }
+    // A dropped image opens as a document when the page asks for that instead of inserting it.
+    if intent.kind == Kind::Folder { return Err("OUT_OF_SCOPE".into()); }
     open_granted_path(&documents, &intent.path)
 }
 #[tauri::command(async)]
@@ -140,7 +141,8 @@ mod tests {
         let md = root.join("note.md"); let txt = root.join("bad.docx");
         fs::write(&md,b"hi").unwrap(); fs::write(&txt,b"hi").unwrap();
         // Text, source and PDF files are documents too (T81).
-        for name in ["novel.txt", "config.yaml", "manual.pdf"] { assert!(kind_for(&root.join(name)) == Some(Kind::Document), "{name}"); }
+        for name in ["novel.txt", "config.yaml", "manual.pdf", "drawing.svg", "scan.bmp"] { assert!(kind_for(&root.join(name)) == Some(Kind::Document), "{name}"); }
+        assert!(kind_for(&root.join("photo.PNG")) == Some(Kind::Image) && kind_for(&root.join("a.psd")).is_none());
         std::os::unix::fs::symlink(&md, root.join("link.md")).unwrap();
         let store = IntentStore::default();
         assert!(enqueue(&store,md.clone(),false,"main"));
@@ -154,6 +156,13 @@ mod tests {
         std::os::unix::fs::symlink(&nested,root.join("linked-folder")).unwrap();
         assert!(!enqueue(&store,root.join("linked-folder"),true,"main"));
         assert_eq!(store.queue.lock().unwrap().get("main").unwrap().len(),2);
+        // An image opened from Finder or by its path is a document to show; a dropped one may go into the document in front (T155).
+        let (opened, dropped) = (root.join("opened.png"), root.join("dropped.png"));
+        fs::write(&opened, b"x").unwrap(); fs::write(&dropped, b"x").unwrap();
+        assert!(enqueue(&store, opened.clone(), false, "main") && enqueue(&store, dropped, true, "main"));
+        let kinds: Vec<_> = store.queue.lock().unwrap().get("main").unwrap()[2..].iter().map(|token| summary(token.clone(), &opened, store.pending.lock().unwrap()[token].kind).kind).collect();
+        assert_eq!(kinds, ["document", "image"]);
+        assert_eq!(enqueue_typed(&store, &opened, "main").unwrap().kind, "document");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

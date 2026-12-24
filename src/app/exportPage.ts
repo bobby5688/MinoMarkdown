@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { renderCodePreviewAsync, renderTextPreviewAsync } from '../core/markdown/analysisClient'
-import { titleOf, type DocumentKind } from '../features/document/kinds'
+import { titleOf, type TextKind } from '../features/document/kinds'
 import { readAppAsset } from '../features/export/appAssets'
 import type { DocumentScript } from '../features/reading/script'
 import type { ReadingStyle } from '../features/reading/styles'
@@ -9,7 +9,7 @@ import type { ReadingSettings } from './readingSettings'
 import { renderReadingPage, type ReadingPage, type ReadingPageInput } from './readingPage'
 
 export type DocumentPageInput = {
-  kind: Exclude<DocumentKind, 'pdf'>
+  kind: TextKind
   name: string
   /** The Markdown, or the text of a text or source file. */
   source: string

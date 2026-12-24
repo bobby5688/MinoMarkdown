@@ -164,7 +164,7 @@ export function useAiAssistant(input: AiAssistantInput) {
     if (!prepare) return true
     try { await prepare(); return true }
     catch (error) {
-      inputRef.current.onStatus(error instanceof Error && error.message === 'PDF_NO_TEXT' ? '这个 PDF 没有文字层（可能是扫描件），无法分析；Mino 不做文字识别。' : '还不能读取这个文档的文字，请等它打开后再试。')
+      inputRef.current.onStatus(error instanceof Error && error.message === 'PDF_NO_TEXT' ? '这个 PDF 没有文字层（可能是扫描件），无法分析；Mino 不做文字识别。' : error instanceof Error && error.message === 'NO_TEXT' ? '图片没有可分析的文字；Mino 不做文字识别。' : '还不能读取这个文档的文字，请等它打开后再试。')
       return false
     }
   }

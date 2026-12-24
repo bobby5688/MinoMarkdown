@@ -19,7 +19,7 @@ const enabled = (entries: MenuEntry[], id: string) => {
 }
 
 describe('right-click menus (T105)', () => {
-  const kinds = ['markdown', 'text', 'code', 'pdf'] as const
+  const kinds = ['markdown', 'text', 'code', 'pdf', 'image'] as const
   const views = ['visual', 'preview', 'source', 'pdf'] as const
   const every: MenuEntry[][] = []
   for (const kind of kinds) for (const view of views) for (const editable of [true, false]) for (const selection of [true, false]) for (const link of [null, 'https://example.com']) for (const flag of [true, false]) {
@@ -84,6 +84,10 @@ describe('right-click menus (T105)', () => {
     const pdf = menuIds(bodyMenu({ ...base, view: 'pdf', kind: 'pdf', editable: false }))
     for (const id of ['save', 'save-as', 'export', 'toggle-reading', 'toggle-source', 'paste']) expect(pdf).not.toContain(id)
     for (const id of ['reveal', 'trash', 'close-tab']) expect(pdf).toContain(id)
+    // An image is only looked at too, and has no text to find or to ask about (T155).
+    const image = menuIds(bodyMenu({ ...base, view: 'preview', kind: 'image', editable: false, ai: true }))
+    for (const id of ['save', 'save-as', 'export', 'print', 'toggle-reading', 'toggle-source', 'paste', 'find', 'ai-ask']) expect(image).not.toContain(id)
+    for (const id of ['reveal', 'copy-path', 'rename', 'trash', 'close-tab']) expect(image).toContain(id)
   })
 
   it('handles links and unsaved documents', () => {

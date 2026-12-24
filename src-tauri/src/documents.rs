@@ -413,6 +413,12 @@ fn read_document(path: &Path) -> Result<Loaded, String> {
         if !file_kinds::looks_like_pdf(&head) { return Err("UNSUPPORTED_FORMAT".into()); }
         return Ok(Loaded { text: String::new(), revision, stamp, kind, encoding: TextEncoding::UTF8, size });
     }
+    // An image has no text either (T155); the webview loads it through `mino-asset:` (`read_document_image`).
+    if kind == DocumentKind::Image {
+        let (revision, size, head) = digest_stream(file, limit)?;
+        if file_kinds::image_mime(&head).is_none() { return Err("UNSUPPORTED_FORMAT".into()); }
+        return Ok(Loaded { text: String::new(), revision, stamp, kind, encoding: TextEncoding::UTF8, size });
+    }
     let bytes = crate::fs::bounded_file::read_at_most(file, limit, "DOCUMENT_TOO_LARGE")?;
     let revision = digest(&bytes);
     let size = bytes.len() as u64;
@@ -522,13 +528,14 @@ pub async fn choose_unsaved_action(app: AppHandle, window: WebviewWindow, save_f
 pub async fn open_document(app: AppHandle, window: WebviewWindow, store: State<'_, DocumentStore>) -> Result<Option<OpenDocument>, String> {
     crate::require_workspace_window(&window)?;
     // Every supported kind first, so the panel shows them all at once; the narrower filters follow.
-    let all: Vec<&str> = [file_kinds::MARKDOWN_EXTENSIONS, file_kinds::TEXT_EXTENSIONS, file_kinds::CODE_EXTENSIONS, file_kinds::PDF_EXTENSIONS].concat();
+    let all: Vec<&str> = [file_kinds::MARKDOWN_EXTENSIONS, file_kinds::TEXT_EXTENSIONS, file_kinds::CODE_EXTENSIONS, file_kinds::PDF_EXTENSIONS, file_kinds::IMAGE_EXTENSIONS].concat();
     let english = crate::native_menu::english();
     let selected = app.dialog().file()
         .add_filter(if english { "All Supported Documents" } else { "所有支持的文档" }, &all)
         .add_filter("Markdown", file_kinds::MARKDOWN_EXTENSIONS)
         .add_filter(if english { "Plain Text" } else { "纯文本" }, file_kinds::TEXT_EXTENSIONS)
         .add_filter("PDF", file_kinds::PDF_EXTENSIONS)
+        .add_filter(if english { "Images" } else { "图片" }, file_kinds::IMAGE_EXTENSIONS)
         .blocking_pick_file();
     let Some(selected) = selected else { return Ok(None); };
     let path = validate_selected_file(&selected.into_path().map_err(|_| "INVALID_PATH")?)?;
@@ -846,13 +853,8 @@ pub async fn save_as_document(app: AppHandle, window: WebviewWindow, store: Stat
 }
 
 fn image_extension(bytes: &[u8], mime: &str) -> Option<&'static str> {
-    match mime {
-        "image/png" if bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) => Some("png"),
-        "image/jpeg" if bytes.starts_with(&[255, 216, 255]) => Some("jpg"),
-        "image/gif" if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => Some("gif"),
-        "image/webp" if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" => Some("webp"),
-        _ => None,
-    }
+    if file_kinds::image_mime(bytes) != Some(mime) { return None; }
+    match mime { "image/png" => Some("png"), "image/jpeg" => Some("jpg"), "image/gif" => Some("gif"), "image/webp" => Some("webp"), _ => None }
 }
 
 #[cfg(test)]
@@ -1011,7 +1013,20 @@ fn parse_asset_path(path: &str) -> Option<(String, String)> {
     Some((key.to_owned(), lead + &relative.join("/")))
 }
 
+/// An image opened as a document (T155), as it is on disk now, with the type its content has. The key alone names
+/// it: the webview never holds its path, and the grant is looked up again on every request.
+fn read_document_image(store: &DocumentStore, key: &str) -> Result<(Vec<u8>, &'static str), String> {
+    let grant = store.grants.lock().map_err(|_| "IO_ERROR")?.values().find(|grant| grant.asset_key == key && grant.kind == DocumentKind::Image).cloned().ok_or("OUT_OF_SCOPE")?;
+    let file = open_no_follow(&grant.path)?;
+    if !file.metadata().map_err(|_| "NOT_FOUND")?.is_file() { return Err("OUT_OF_SCOPE".into()); }
+    let bytes = crate::fs::bounded_file::read_open(file, file_kinds::MAX_IMAGE_BYTES, "IMAGE_TOO_LARGE")?;
+    let mime = file_kinds::image_mime(&bytes).ok_or("UNSUPPORTED_FORMAT")?;
+    Ok((bytes, mime))
+}
+
 fn read_keyed_asset(store: &DocumentStore, path: &str, roots: &[PathBuf]) -> Result<(Vec<u8>, &'static str), String> {
+    // `/<key>` with nothing after it is the image document itself; `/<key>/…` is an image beside a document.
+    if let Some(key) = path.strip_prefix('/').filter(|key| !key.is_empty() && !key.contains(['/', '~'])) { return read_document_image(store, key); }
     let (key, relative) = parse_asset_path(path).ok_or("OUT_OF_SCOPE")?;
     let mime = display_mime(&relative).ok_or("OUT_OF_SCOPE")?;
     let grant = store.grants.lock().map_err(|_| "IO_ERROR")?.values().find(|grant| grant.asset_key == key).cloned().ok_or("OUT_OF_SCOPE")?;
@@ -1285,6 +1300,39 @@ mod tests {
         assert!(read_keyed_asset(&store, &format!("/{key}/assets%2F..%2Foutside.png"), &[]).is_err());
         assert!(read_keyed_asset(&store, &format!("/{}/assets/%E5%9B%BE%201.png", "0".repeat(32)), &[]).is_err());
         assert!(read_keyed_asset(&store, "/doc-1/assets/%E5%9B%BE%201.png", &[]).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_image_opens_as_a_document_and_is_served_by_its_key_alone() {
+        let dir = sample_dir();
+        let png = [&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..], b"pixels"].concat();
+        fs::write(dir.join("photo.png"), &png).unwrap();
+        // The content decides: a JPEG behind `.png` is an image, text behind `.jpg` is not.
+        fs::write(dir.join("really-jpeg.png"), [0xff, 0xd8, 0xff, 0xe0, 1, 2]).unwrap();
+        fs::write(dir.join("fake.jpg"), b"not an image at all").unwrap();
+        fs::write(dir.join("drawing.svg"), b"<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        let store = DocumentStore::default();
+        let opened = open_granted_path(&store, &dir.join("photo.png")).unwrap();
+        assert_eq!((opened.kind, opened.markdown.as_str(), opened.size, opened.revision.as_str()), ("image", "", png.len() as u64, digest(&png).as_str()));
+        assert_eq!(read_keyed_asset(&store, &format!("/{}", opened.asset_key), &[]).unwrap(), (png.clone(), "image/png"));
+        assert_eq!(read_keyed_asset(&store, &format!("/{}", open_granted_path(&store, &dir.join("really-jpeg.png")).unwrap().asset_key), &[]).unwrap().1, "image/jpeg");
+        assert_eq!(read_keyed_asset(&store, &format!("/{}", open_granted_path(&store, &dir.join("drawing.svg")).unwrap().asset_key), &[]).unwrap().1, "image/svg+xml");
+        assert_eq!(open_granted_path(&store, &dir.join("fake.jpg")).err().as_deref(), Some("UNSUPPORTED_FORMAT"));
+        // Only an image grant is served this way, an unknown key is refused, and an image is read-only and has no ranges.
+        fs::write(dir.join("note.md"), b"text").unwrap();
+        let note = open_granted_path(&store, &dir.join("note.md")).unwrap();
+        assert!(read_keyed_asset(&store, &format!("/{}", note.asset_key), &[]).is_err());
+        assert!(read_keyed_asset(&store, &format!("/{}", "0".repeat(32)), &[]).is_err());
+        assert!(read_keyed_asset(&store, "/", &[]).is_err());
+        assert_eq!(read_range(&store.grant(&opened.token).unwrap(), 0, 4).err().as_deref(), Some("OUT_OF_SCOPE"));
+        // What is on disk now is what is shown; a file that stopped being an image is not.
+        fs::write(dir.join("photo.png"), b"GIF89a-new").unwrap();
+        assert_eq!(read_keyed_asset(&store, &format!("/{}", opened.asset_key), &[]).unwrap(), (b"GIF89a-new".to_vec(), "image/gif"));
+        fs::write(dir.join("photo.png"), b"<html>").unwrap();
+        assert!(read_keyed_asset(&store, &format!("/{}", opened.asset_key), &[]).is_err());
+        store.grants.lock().unwrap().remove(&opened.token);
+        assert!(read_keyed_asset(&store, &format!("/{}", opened.asset_key), &[]).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -1,7 +1,6 @@
 import { lazy, Suspense, useRef } from 'react'
 import { useDocumentWorkspace } from './useDocumentWorkspace'
 import { usePinchZoom } from './pinchZoom'
-import { ZoomViewer } from './components/ZoomViewer'
 import { DiffDialog } from './components/NoticeBar'
 import { FileControls } from './components/FileControls'
 import { FileSidebar } from './components/FileSidebar'
@@ -16,6 +15,7 @@ import { FloatingControls } from './components/FloatingControls'
 const AiDrawer = lazy(() => import('./components/AiDrawer').then((module) => ({ default: module.AiDrawer })))
 const AiConsentDialog = lazy(() => import('./components/AiDrawer').then((module) => ({ default: module.AiConsentDialog })))
 
+const ZoomViewer = lazy(() => import('./components/ZoomViewer').then((module) => ({ default: module.ZoomViewer })))
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((module) => ({ default: module.SettingsDialog })))
 
 export function App() {
@@ -47,7 +47,7 @@ export function App() {
       {controller.ai.consentOpen && <Suspense fallback={null}><AiConsentDialog workspace={controller} /></Suspense>}
       <DiffDialog workspace={controller} />
       <VerificationPanel workspace={controller} />
-      {lightbox && <ZoomViewer lightbox={lightbox} onClose={() => setLightbox(null)} t={t} />}
+      {lightbox && <Suspense fallback={null}><ZoomViewer lightbox={lightbox} onClose={() => setLightbox(null)} t={t} /></Suspense>}
     </main>
   )
 }

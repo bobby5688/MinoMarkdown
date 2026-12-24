@@ -213,6 +213,8 @@ mod tests {
         assert_eq!(decode(&read("archive-named.txt")).err(), Some("UNSUPPORTED_FORMAT"));
         for name in ["config.json", "settings.yaml", "server.log", "table.csv", "table.tsv", "page.html", "wrapped-english.txt"] { assert_eq!(decode(&read(name)).unwrap().encoding, TextEncoding::UTF8, "{name}"); }
         assert!(crate::file_kinds::looks_like_pdf(&read("sample.pdf")) && crate::file_kinds::looks_like_pdf(&read("scanned.pdf")) && !crate::file_kinds::looks_like_pdf(&read("not-a.pdf")));
+        use crate::file_kinds::image_mime;
+        assert_eq!((image_mime(&read("sample.png")), image_mime(&read("sample.svg")), image_mime(&read("not-an-image.png"))), (Some("image/png"), Some("image/svg+xml"), None));
     }
 
     #[test]

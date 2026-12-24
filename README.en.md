@@ -11,7 +11,7 @@ Plans, reports, reading notes, technical documents: nearly everything an AI writ
 - **Typeset for reading**: sixteen reading styles (White, Off-white, High Contrast, Terracotta, Book Page, Xuan Paper, Parchment, Kraft, Bamboo, Peach, Linen, Moonlight, Cotton, and three night styles) with paper texture, and layouts (academic, official, technical, typewriter) that go with any paper; Chinese, Western and code fonts chosen separately, with fourteen bundled fonts such as Source Han Serif and LXGW WenKai that work offline; adjustable line width, paragraph spacing and first-line indent, and Western layout for a mostly-Western document.
 - **Diagrams and code get the same care**: Mermaid diagrams in eight looks, including the hand-drawn Marker, Pencil, Chalk and Fountain Pen; code highlighting in seven color schemes, or colors you set role by role.
 - **Edit where you read**: press `⌘⇧R` to edit the typeset page itself, WYSIWYG; pasted images go into an `assets/` folder beside the document when you save.
-- **More than Markdown**: 55 file extensions in all. Markdown; plain text, with UTF-8, UTF-16, GB18030 and Big5 recognized; 50 kinds of source and configuration files such as JSON, YAML, Python, Rust and Swift, with highlighting and line numbers, and CSV/TSV shown as tables; and read-only PDF.
+- **More than Markdown**: 67 file extensions in all. Markdown; plain text, with UTF-8, UTF-16, GB18030 and Big5 recognized; 50 kinds of source and configuration files such as JSON, YAML, Python, Rust and Swift, with highlighting and line numbers, and CSV/TSV shown as tables; read-only PDF; and 12 image formats such as PNG, JPG, GIF, WebP and SVG.
 - **Keep reading on your phone**: with Phone Viewing on, an Android phone on the same Wi‑Fi reads the folders you share with Mino Reader, laid out as on the Mac, and files read once stay readable offline.
 - **Offline by default**: the AI assistant and Phone Viewing are the only features that go online, and both are off until you turn them on. Your documents stay on your own computer.
 
@@ -65,6 +65,7 @@ A Mermaid code block is drawn as a diagram, in one of eight looks: On the Page, 
 - Plain text (`.txt`, `.log` and others): UTF-8, UTF-16, GB18030 and Big5 are recognized, and the file is saved in the encoding it had.
 - Source and configuration files (JSON, YAML, TOML, Python, Rust, Swift, Go, Shell and dozens more): syntax highlighting and line numbers; CSV and TSV can be shown as tables.
 - PDF: read-only, with zoom, text selection, the bookmark outline, find, and the page you were on remembered.
+- Images (PNG, JPG, GIF, WebP, BMP, SVG, ICO, TIFF, HEIC, AVIF): shown as they are; pinch to zoom, drag to pan, and double-click to switch between fitting the window and actual size.
 
 **Export and print**
 - Markdown with its image folder, Markdown text only, or self-contained HTML that carries the export style and the fonts it needs and loads nothing remote.
@@ -151,6 +152,7 @@ Export (Markdown, plain text, HTML, PDF), source mode, and the toolbar, sidebar 
 
 - A document may be up to 20 MiB, a PDF up to 200 MiB, and an image up to 20 MiB or 40 million pixels. Markdown over 2 MiB opens source-protected.
 - A document of 200,000 characters or more that opens in reading mode shows its beginning first, and is loaded into the editor only when you start editing.
+- Images can only be viewed, not edited or converted; whether HEIC and AVIF can be shown depends on the system. Phone Viewing does not list image files.
 - PDFs are read-only; scripts in them do not run, and there is no OCR. An exported PDF has no header or page numbers, and the paper texture is not exported (only its color).
 - The sidebar has no permanent delete, and cannot rename or delete a folder that is not empty.
 - Drafts are saved at intervals, so the last few seconds of typing may be lost in a sudden power cut.

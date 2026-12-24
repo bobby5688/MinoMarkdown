@@ -3,7 +3,7 @@
  * `context_menu.rs` labels it in the menu language and shows it natively, and the chosen id comes back as
  * `context-action`. Every id must be in `CONTEXT_ITEMS` there or be a main-menu id.
  */
-import type { DocumentKind } from '../features/document/kinds'
+import { isTextKind, type DocumentKind } from '../features/document/kinds'
 import { transformMenuActions } from './formatActions'
 
 export type MenuEntry =
@@ -59,7 +59,7 @@ function fileItems(saved: boolean): MenuEntry[] {
 }
 
 function exportItems(kind: DocumentKind): MenuEntry[] {
-  if (kind === 'pdf') return []
+  if (!isTextKind(kind)) return []
   return kind === 'markdown' ? [item('export-md'), item('export-text'), separator, item('export-pdf'), item('export-html')] : [item('export-pdf'), item('export-html')]
 }
 
@@ -98,15 +98,16 @@ export function bodyMenu(context: BodyContext): MenuEntry[] {
       submenu('insert', [item('insert-table'), item('insert-rule'), item('format-code-block'), item('format-link')]),
       separator,
     ] : []),
-    item('find'),
-    ...(ai ? [item('ai-ask')] : []),
+    // An image has no text to find or to ask about.
+    ...(kind === 'image' ? [] : [item('find')]),
+    ...(ai && kind !== 'image' ? [item('ai-ask')] : []),
     separator,
-    ...(kind === 'pdf' ? [] : [item('toggle-reading')]),
+    ...(isTextKind(kind) ? [item('toggle-reading')] : []),
     ...(kind === 'markdown' ? [item('toggle-source')] : []),
     separator,
-    ...(kind === 'pdf' ? [] : [item('save'), item('save-as')]),
+    ...(isTextKind(kind) ? [item('save'), item('save-as')] : []),
     submenu('export', exportItems(kind)),
-    ...(kind === 'pdf' ? [] : [item('print')]),
+    ...(isTextKind(kind) ? [item('print')] : []),
     separator,
     ...fileItems(saved),
     separator,
@@ -118,7 +119,7 @@ export type TabContext = { index: number; count: number; saved: boolean; active:
 
 export function tabMenu({ index, count, saved, active, kind }: TabContext): MenuEntry[] {
   return tidy([
-    ...(active && kind !== 'pdf' ? [item('save'), separator] : []),
+    ...(active && isTextKind(kind) ? [item('save'), separator] : []),
     ...fileItems(saved),
     separator,
     item('move-window'),

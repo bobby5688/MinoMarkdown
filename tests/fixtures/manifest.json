@@ -435,6 +435,35 @@
     ]
   },
   {
+    "id": "FMT-sample.png",
+    "path": "formats/sample.png",
+    "sha256": "cbec206a7cca8ea7834c41c04e4fd41a9dbec02d54d16b0ac8f0f9184d39dc8f",
+    "mode": "asset",
+    "checkpoints": [
+      "96 x 64 RGBA",
+      "transparent corner over the checkerboard"
+    ]
+  },
+  {
+    "id": "FMT-sample.svg",
+    "path": "formats/sample.svg",
+    "sha256": "8d4ca6d28f1e64920b8c72328c470116f3c6fd61c0d0ede35c38b7a480024e5e",
+    "mode": "asset",
+    "checkpoints": [
+      "SVG with a size",
+      "a script that must never run: shown as an image only"
+    ]
+  },
+  {
+    "id": "FMT-not-an-image.png",
+    "path": "formats/not-an-image.png",
+    "sha256": "59c961c5d125bcf8fc84692d2c07f03cce115bb30eeeee26b0b0b2d344c4967c",
+    "mode": "asset",
+    "checkpoints": [
+      "text behind an image extension: UNSUPPORTED_FORMAT"
+    ]
+  },
+  {
     "id": "FMT-not-a.pdf",
     "path": "formats/not-a.pdf",
     "sha256": "119a384ef4d899b96380728a7b24a2394ed1987c13cdb90b3ad9183834d11b75",

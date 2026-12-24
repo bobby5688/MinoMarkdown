@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { activeStyle } from '../../src/app/readingSettings'
-import { kindOfName } from '../../src/features/document/kinds'
+import { isTextKind, kindOfName } from '../../src/features/document/kinds'
 import type { ListPage, Root, ReaderApi, RemoteDocument } from './api'
 import { placeKey } from './memory'
 import { readingSettingsFor, type usePhoneLook } from './look'
@@ -24,7 +24,7 @@ const SYNC_IDLE_MS = 1000
 export type Syncing = Record<string, number>
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-const readable = (name: string) => { const kind = kindOfName(name); return kind !== null && kind !== 'pdf' }
+const readable = (name: string) => { const kind = kindOfName(name); return kind !== null && isTextKind(kind) }
 
 /** A document to fetch ahead; `draw` also lays its page out in memory (the documents open in Mino). */
 type Job = { id: string; computer: string; root: Root; path: string; draw: boolean }

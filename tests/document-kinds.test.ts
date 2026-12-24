@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { CODE_EXTENSIONS, delimiterOf, extensionOf, isTextKind, kindOfName, MARKDOWN_EXTENSIONS, PDF_EXTENSIONS, TEXT_EXTENSIONS, titleOf } from '../src/features/document/kinds'
+import { CODE_EXTENSIONS, delimiterOf, extensionOf, IMAGE_EXTENSIONS, isTextKind, kindOfName, MARKDOWN_EXTENSIONS, PDF_EXTENSIONS, TEXT_EXTENSIONS, titleOf } from '../src/features/document/kinds'
 
 const rust = readFileSync('src-tauri/src/file_kinds.rs', 'utf8')
 function rustList(name: string): string[] {
@@ -15,15 +15,17 @@ describe('T81 document kinds', () => {
     expect([...TEXT_EXTENSIONS]).toEqual(rustList('TEXT_EXTENSIONS'))
     expect([...CODE_EXTENSIONS]).toEqual(rustList('CODE_EXTENSIONS'))
     expect([...PDF_EXTENSIONS]).toEqual(rustList('PDF_EXTENSIONS'))
+    expect([...IMAGE_EXTENSIONS]).toEqual(rustList('IMAGE_EXTENSIONS'))
   })
 
   it('registers every extension with Finder in tauri.conf.json', () => {
     const config = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8')) as { bundle: { fileAssociations: { ext: string[]; role: string; rank: string }[] } }
     const associated = config.bundle.fileAssociations.flatMap((item) => item.ext).sort()
-    expect(associated).toEqual([...MARKDOWN_EXTENSIONS, ...TEXT_EXTENSIONS, ...CODE_EXTENSIONS, ...PDF_EXTENSIONS].sort())
+    expect(associated).toEqual([...MARKDOWN_EXTENSIONS, ...TEXT_EXTENSIONS, ...CODE_EXTENSIONS, ...PDF_EXTENSIONS, ...IMAGE_EXTENSIONS].sort())
     // Mino offers itself for these files but never takes them over from the app the user already uses.
     expect(config.bundle.fileAssociations.every((item) => item.rank === 'Alternate')).toBe(true)
     expect(config.bundle.fileAssociations.find((item) => item.ext.includes('pdf'))?.role).toBe('Viewer')
+    expect(config.bundle.fileAssociations.find((item) => item.ext.includes('png'))?.role).toBe('Viewer')
   })
 
   it('declares types the Dock accepts: folders, and extensions without a system type apart from typed ones', () => {
@@ -47,7 +49,8 @@ describe('T81 document kinds', () => {
     expect(kindOfName('a.b.yaml')).toBe('code')
     expect(kindOfName('server.log')).toBe('code')
     expect(kindOfName('手册.PDF')).toBe('pdf')
-    for (const name of ['README', 'a.docx', 'a.epub', '.txt', 'a.', 'a.md.bak', 'photo.png']) expect(kindOfName(name), name).toBeNull()
+    for (const name of ['照片.PNG', 'a.jpeg', 'logo.svg', 'shot.heic']) expect(kindOfName(name), name).toBe('image')
+    for (const name of ['README', 'a.docx', 'a.epub', '.txt', 'a.', 'a.md.bak', 'photo.psd', '.png']) expect(kindOfName(name), name).toBeNull()
   })
 
   it('reads extensions and titles', () => {
@@ -62,7 +65,7 @@ describe('T81 document kinds', () => {
 
   it('knows which kinds can be edited and which files are tables', () => {
     expect(isTextKind('markdown') && isTextKind('text') && isTextKind('code')).toBe(true)
-    expect(isTextKind('pdf')).toBe(false)
+    expect(isTextKind('pdf') || isTextKind('image')).toBe(false)
     expect(delimiterOf('a.csv')).toBe(',')
     expect(delimiterOf('a.TSV')).toBe('\t')
     expect(delimiterOf('a.json')).toBeNull()

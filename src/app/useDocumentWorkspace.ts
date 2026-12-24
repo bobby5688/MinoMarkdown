@@ -14,7 +14,8 @@ import { composeVisualMarkdown, prepareMarkdown, type PreparedMarkdown } from '.
 import type { EditorAdapter as EditorInstance, PendingAsset, ToolbarState } from '../features/editor/EditorAdapter'
 import { EditorPool } from '../features/editor/editorPool'
 import { isExternalHref, safeLinkHref } from '../features/editor/linkSafety'
-import { isAssetUrl, relativeFromAssetUrl } from '../features/editor/assetUrl'
+import { documentImageUrl, isAssetUrl, relativeFromAssetUrl } from '../features/editor/assetUrl'
+import type { ImageHandle } from '../features/image/ImageView'
 import { beginSave, clearExternalConflict, createSession, discardChanges, editSession, externalConflict, isDirty, saveCanceled, saveFailed, saveSucceeded, withGeneration, type DocumentSession } from '../features/document/session'
 import { mayLeaveDocument, type UnsavedAction } from '../features/document/lifecycle'
 import { createDraftScheduler, type DraftScheduler } from '../features/document/draftScheduler'
@@ -67,7 +68,7 @@ const loadEditorAdapter = () => import('../features/editor/EditorAdapter')
 const sampleFiles = import.meta.env.DEV ? import.meta.glob<string>('../../tests/fixtures/markdown/F0[1-5]-*.md', { query: '?raw', import: 'default' }) : {}
 // Development-only samples of the other formats (T81–T89), for `?ui-preview=editor&ui-file=<name>` screenshots.
 const formatSamples = import.meta.env.DEV ? import.meta.glob<string>('../../tests/fixtures/formats/*.{txt,json,yaml,log,csv,tsv,html}', { query: '?raw', import: 'default' }) : {}
-const formatSampleUrls = import.meta.env.DEV ? import.meta.glob<string>('../../tests/fixtures/formats/*.pdf', { query: '?url', import: 'default' }) : {}
+const formatSampleUrls = import.meta.env.DEV ? import.meta.glob<string>('../../tests/fixtures/formats/*.{pdf,png,svg}', { query: '?url', import: 'default' }) : {}
 /** A long text made in the page, for timing: `ui-file=generated.txt&ui-chars=2000000`. */
 function generatedNovel(chars: number): string {
   const parts: string[] = []
@@ -182,9 +183,9 @@ export function errorText(error: unknown): string {
     CROSS_DEVICE: '不能在不同的磁盘之间移动，请在 Finder 中拷贝。',
     INVALID_ENCODING: '无法识别这个文件的文字编码，没有打开，原文件未改动。',
     UNSUPPORTED_FORMAT: '文件内容不是它的扩展名所表示的格式（可能是二进制文件），没有打开。',
-    UNSUPPORTED_FILE_TYPE: '不支持这种文件类型。可以打开 Markdown、纯文本、常见代码与配置文件和 PDF。',
+    UNSUPPORTED_FILE_TYPE: '不支持这种文件类型。可以打开 Markdown、纯文本、常见代码与配置文件、PDF 和图片。',
     UNENCODABLE: '内容里有原编码无法表示的字符，文件没有写入。',
-    READ_ONLY: 'PDF 只能阅读，不能保存或导出。',
+    READ_ONLY: 'PDF 和图片只能查看，不能编辑、保存或导出。',
     CHANGED: '磁盘上的文件已经变化，正在重新载入。',
     STALE_OPERATION: '文件在操作期间被移动或改名，请稍后重试。',
     DOCUMENT_TOO_LARGE: '文件超过大小上限（PDF 200 MiB，其他 20 MiB），未截断或修改原文件。请在 Finder 中选择其他应用打开。',
@@ -268,6 +269,8 @@ export function useDocumentWorkspace() {
   const adapterDocumentId = useRef<number | null>(null)
   const draftUploads = useRef(new Map<string, Set<string>>())
   const previewPdf = useRef<Uint8Array | null>(null)
+  const previewImage = useRef('')
+  const imageView = useRef<ImageHandle | null>(null)
   const [document, setDocument] = useState<DocumentState>(() => uiPreview ? { ...(new URLSearchParams(window.location.search).get('ui-quick') === '1' ? quickDocument(previewSampleSource(new URLSearchParams(window.location.search).get('ui-sample')), '产品笔记.md') : makeDocument(previewSampleSource(new URLSearchParams(window.location.search).get('ui-sample')), '产品笔记.md')), entryToken: 'preview-file', reading: new URLSearchParams(window.location.search).get('ui-reading') === '1' } : makeDocument(''))
   const documentRef = useRef(document)
   documentRef.current = document
@@ -284,6 +287,11 @@ export function useDocumentWorkspace() {
         if (!url) return
         previewPdf.current = new Uint8Array(await (await fetch(await url())).arrayBuffer())
         setDocument({ ...plainDocument('', name, 'pdf'), token: 'preview-pdf', size: previewPdf.current.length, reading: true })
+      } else if (kind === 'image') {
+        const url = Object.entries(formatSampleUrls).find(([path]) => path.endsWith(`/${name}`))?.[1]
+        if (!url) return
+        previewImage.current = await url()
+        setDocument({ ...plainDocument('', name, 'image'), token: 'preview-image', reading: true })
       } else if (kind === 'text' || kind === 'code') {
         const load = Object.entries(formatSamples).find(([path]) => path.endsWith(`/${name}`))?.[1]
         const text = name === 'generated.txt' ? generatedNovel(Number(params.get('ui-chars')) || 1_000_000) : load ? await load() : null
@@ -404,14 +412,16 @@ export function useDocumentWorkspace() {
   const reading = Boolean(document.reading)
   const plain = document.kind !== 'markdown'
   const isPdf = document.kind === 'pdf'
+  /** A PDF or an image: looked at, never edited or saved. */
+  const viewOnly = !isTextKind(document.kind)
   /** A CSV or TSV file is shown as a table unless the reader asks for its text (T85). */
   const [tableView, setTableView] = useState(true)
   const delimiter = document.kind === 'code' && tableView ? delimiterOf(document.name) : null
   // A text or source file is read through its preview and edited in the source editor (T84); find shows the source.
-  const sourceShown = plain ? !isPdf && (!reading || sourceView) : sourceView
+  const sourceShown = plain ? !viewOnly && (!reading || sourceView) : sourceView
   // Measuring a text near the limit encodes all of it, which must not happen on every render (T93).
   const overVisualLimit = useMemo(() => exceedsVisualLimit(document.sourceText), [document.sourceText])
-  const wantsPreview = document.mode === 'source-protected' && !isPdf && !sourceShown && (document.kind === 'text' || !overVisualLimit)
+  const wantsPreview = document.mode === 'source-protected' && !viewOnly && !sourceShown && (document.kind === 'text' || !overVisualLimit)
   const previewVariant = `${document.kind}:${document.kind === 'code' ? `${extensionOf(document.name)}:${delimiter ?? ''}` : ''}`
   const [preview, setPreview] = useState<{ source: string; variant: string; html: string | null; partial?: boolean } | null>(null)
   const previewPending = wantsPreview && (preview?.source !== document.sourceText || preview.variant !== previewVariant)
@@ -449,7 +459,7 @@ export function useDocumentWorkspace() {
   async function refreshWordCounts(): Promise<void> {
     const sequence = ++wordCountSequence.current
     const current = documentRef.current
-    if (current.kind === 'pdf') { setWordCounts((old) => old.total === 0 && old.selected === null ? old : { total: 0, selected: null }); return }
+    if (!isTextKind(current.kind)) { setWordCounts((old) => old.total === 0 && old.selected === null ? old : { total: 0, selected: null }); return }
     const element = sourceEditor.current
     const visual = current.mode === 'visual' ? adapter.current?.plainText() : null
     const text = visual?.text ?? element?.value ?? current.sourceText
@@ -567,7 +577,7 @@ export function useDocumentWorkspace() {
   function setReading(next: boolean) {
     const current = documentRef.current
     if (Boolean(current.reading) === next) return
-    if (current.kind === 'pdf') { setStatus('PDF 只能阅读'); return }
+    if (!isTextKind(current.kind)) { setStatus(errorText('READ_ONLY')); return }
     if (next && toolbar.composing) return
     documentRef.current = { ...current, reading: next }
     setDocument(documentRef.current)
@@ -662,7 +672,7 @@ export function useDocumentWorkspace() {
     if (event.key === 'End') { event.preventDefault(); scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }); return true }
     if (event.key.length === 1 || event.key === 'Backspace' || event.key === 'Delete' || event.key === 'Enter') {
       event.preventDefault()
-      if (documentRef.current.kind !== 'pdf') setStatus('阅读模式 · 按 ⌘⇧R 开始编辑')
+      if (isTextKind(documentRef.current.kind)) setStatus('阅读模式 · 按 ⌘⇧R 开始编辑')
       return true
     }
     return false
@@ -688,7 +698,7 @@ export function useDocumentWorkspace() {
 
   function openTab(opened: DocumentState, nextSession = createSession(opened.id)) {
     // Files opened from disk start in reading mode; new, draft-restored and unsaved documents open for editing.
-    const nextDocument = opened.kind === 'pdf' ? { ...opened, reading: true } : opened.reading !== undefined ? opened : { ...opened, reading: opensInReadingMode(settingsRef.current.openInReadingMode, Boolean(opened.token), isDirty(nextSession)) }
+    const nextDocument = !isTextKind(opened.kind) ? { ...opened, reading: true } : opened.reading !== undefined ? opened : { ...opened, reading: opensInReadingMode(settingsRef.current.openInReadingMode, Boolean(opened.token), isDirty(nextSession)) }
     const onlyWelcome = onlyUntouchedBlank()
     if (!onlyWelcome) captureCurrentTab()
     const tab = { key: crypto.randomUUID(), document: nextDocument, session: nextSession }
@@ -927,7 +937,7 @@ export function useDocumentWorkspace() {
     setTablePicker(null)
     setImageAltOpen(false)
     if (document.mode === 'source-protected') {
-      setStatus(document.kind === 'pdf' ? `已打开 ${document.name}` : document.kind !== 'markdown' ? `已打开 ${document.name}${document.reading ? ' · 阅读模式，按 ⌘⇧R 开始编辑' : ''}` : document.deferredVisual ? `已打开 ${document.name} · 大文档快速阅读，按 ⌘⇧R 开始编辑` : `源码模式：${describeIssues(document.prepared.analysis) || '手动切换'}；可保存原文`)
+      setStatus(!isTextKind(document.kind) ? `已打开 ${document.name}` : document.kind !== 'markdown' ? `已打开 ${document.name}${document.reading ? ' · 阅读模式，按 ⌘⇧R 开始编辑' : ''}` : document.deferredVisual ? `已打开 ${document.name} · 大文档快速阅读，按 ⌘⇧R 开始编辑` : `源码模式：${describeIssues(document.prepared.analysis) || '手动切换'}；可保存原文`)
       if (findRef.current.open) window.setTimeout(() => runFindRef.current(findRef.current.query), 0)
       return
     }
@@ -1348,8 +1358,8 @@ export function useDocumentWorkspace() {
       const previous = documentRef.current
       next.retiredTokens = previous.retiredTokens
       next.entryToken = previous.entryToken
-      // The reader stays in the mode and at the place they were; a PDF is always read.
-      next.reading = next.kind === 'pdf' ? true : previous.reading
+      // The reader stays in the mode and at the place they were; a PDF or an image is always read.
+      next.reading = !isTextKind(next.kind) ? true : previous.reading
       carryScroll(next.id, documentScroller())
       updateSession(createSession(next.id, next.revision))
       documentRef.current = next
@@ -1471,17 +1481,16 @@ export function useDocumentWorkspace() {
     // Holds the lock like any other open, so a sidebar click cannot open the same file in a second tab meanwhile.
     takeBusy()
     try {
-      if (intent.kind === 'document') {
+      if (intent.kind === 'folder') {
+        const chosen = await invoke<WorkspaceRoot>('open_intent_workspace', { token: intent.token })
+        await activateWorkspace(chosen)
+      } else if (intent.kind === 'document' || documentRef.current.mode !== 'visual' || documentRef.current.reading) {
+        // A dropped image goes into the Markdown document being edited; in front of anything else it opens on its own (T155).
         const opened = await invoke<OpenResult>('open_intent_document', { token: intent.token })
         candidateToken = opened.token
         await showOpened(opened)
         candidateToken = null
-      } else if (intent.kind === 'folder') {
-        const chosen = await invoke<WorkspaceRoot>('open_intent_workspace', { token: intent.token })
-        await activateWorkspace(chosen)
       } else {
-        const current = documentRef.current
-        if (current.mode !== 'visual') { await invoke('discard_open_intent', { token: intent.token }); setStatus(current.kind === 'markdown' ? '源码保护模式不能直接插入图片' : '这类文档不能插入图片'); return }
         const image = await invoke<NativeImageIntent>('read_intent_image', { token: intent.token })
         let attempts = 0
         while (!liveEditorFor(documentRef.current)?.isReady() && attempts++ < 50) await new Promise((resolve) => window.setTimeout(resolve, 100))
@@ -1915,7 +1924,7 @@ export function useDocumentWorkspace() {
   /** Export HTML, Export PDF, or Print through the system panel (T106): all three render the same page. */
   async function exportPage(mode: 'html' | 'print' | 'pdf') {
     if (busyRef.current) { noteBusy(); return }
-    if (document.kind === 'pdf') { setStatus(errorText('READ_ONLY')); return }
+    if (!isTextKind(document.kind)) { setStatus(errorText('READ_ONLY')); return }
     if ((document.mode === 'visual' && !adapter.current) || toolbar.composing) return
     takeBusy()
     let snapshotId: string | null = null
@@ -1969,7 +1978,7 @@ export function useDocumentWorkspace() {
 
   async function exportSnapshotMD(textOnly: boolean) {
     if (busyRef.current) { noteBusy(); return }
-    if (document.kind !== 'markdown') { setStatus(document.kind === 'pdf' ? errorText('READ_ONLY') : '这类文档不是 Markdown；可以用“另存为”存成 Markdown。'); return }
+    if (document.kind !== 'markdown') { setStatus(viewOnly ? errorText('READ_ONLY') : '这类文档不是 Markdown；可以用“另存为”存成 Markdown。'); return }
     if (!desktop || (!textOnly && document.mode === 'source-protected')) return
     takeBusy()
     let snapshotId: string | null = null
@@ -1998,7 +2007,7 @@ export function useDocumentWorkspace() {
   function runFileAction(action: string) {
     if (action.startsWith('recent:')) { void openRecent(action); return }
     if (action.startsWith('format-') || action.startsWith('transform-')) { runFormatAction(action); return }
-    if (isZoomAction(action) && documentRef.current.kind === 'pdf') { pdfView.current?.zoom(action as 'zoom-in' | 'zoom-out' | 'zoom-reset'); return }
+    if (isZoomAction(action) && viewOnly) { (isPdf ? pdfView : imageView).current?.zoom(action as 'zoom-in' | 'zoom-out' | 'zoom-reset'); return }
     // ⌘0 is "actual size" for the pinch too.
     if (action === 'zoom-reset') resetPinchZoom()
     if (isZoomAction(action)) { updateSettings((current) => ({ editorFontSize: zoomedFontSize(current.editorFontSize, action) })); return }
@@ -2094,6 +2103,8 @@ export function useDocumentWorkspace() {
   }
 
   function openFind() {
+    // An image has no text to find.
+    if (documentRef.current.kind === 'image') return
     setFindOpen(true)
     if (documentRef.current.mode === 'source-protected' && documentRef.current.kind !== 'pdf') setSourceView(true)
   }
@@ -2275,7 +2286,7 @@ export function useDocumentWorkspace() {
   function openBodyMenu(event: MouseEvent<HTMLElement>) {
     if (!desktop) return
     const element = event.target as HTMLElement
-    const area = element.closest<HTMLElement>('.editor-host, .markdown-preview, .source-editor, .pdf-view')
+    const area = element.closest<HTMLElement>('.editor-host, .markdown-preview, .source-editor, .pdf-view, .image-view')
     if (!area) return
     event.preventDefault()
     const current = documentRef.current
@@ -2697,7 +2708,7 @@ export function useDocumentWorkspace() {
   const switchToVisualRef = useRef(switchToVisual)
   switchToVisualRef.current = switchToVisual
 
-  const persistenceLabel = isPdf ? '只读' : session.persistence === 'saving' ? '保存中' : session.persistence === 'failed' ? '保存失败' : session.persistence === 'conflict' ? '磁盘冲突' : dirty ? '未保存' : document.token ? '已保存' : '未保存到磁盘'
+  const persistenceLabel = viewOnly ? '只读' : session.persistence === 'saving' ? '保存中' : session.persistence === 'failed' ? '保存失败' : session.persistence === 'conflict' ? '磁盘冲突' : dirty ? '未保存' : document.token ? '已保存' : '未保存到磁盘'
 
   /** While reading, a click on an image opens it large over a dimmed page. */
   function openImageFromClick(event: { target: EventTarget | null }) {
@@ -2787,6 +2798,7 @@ export function useDocumentWorkspace() {
     // The text of a PDF is extracted when a question is asked (T88); a scan has none and nothing is sent.
     prepareDocument: async () => {
       const current = documentRef.current
+      if (current.kind === 'image') throw new Error('NO_TEXT')
       if (current.kind !== 'pdf' || pdfText.current?.id === current.id) return
       if (!pdfView.current) throw new Error('PDF_NOT_READY')
       setStatus('正在读取 PDF 文字…')
@@ -2804,7 +2816,10 @@ export function useDocumentWorkspace() {
     onStatus: setStatus,
   })
   const sourceDark = style.dark
-  return useStableFunctions({ remoteState, openSettings, openBodyMenu, openTabMenu, openEntryMenu, openRootMenu, documentRename, setDocumentRename, confirmDocumentRename, updateSettings, activeEntryToken: document.entryToken, findCapped, queueFind, plain, isPdf, tableView, setTableView, pdfBridge, pdfPages: pdfPages?.id === document.id ? pdfPages.pages : null, selectedDirectory, previewPartial, ai, panel, setPanel, defaultApp, systemFonts, loadSystemFonts, pickStyle, toggleDayNight, latinLayout, style, sourceDark, reading, setReading, lightbox, setLightbox, openImageFromClick, findOptions, findRegexBlocked, setFindOptions, scheduleDerivedRefresh, wordCounts, openSearchHit, runWorkspaceSearch, searchQuery, searchState, setSearchQuery, goToOutlineItem, outlineItems, notice, setNotice, activeConflict, showDiskDiff, useDiskVersion, saveConflictCopyAs, refreshDrafts, diskDiff, setDiskDiff, findOpen, findQuery, setFindQuery, replaceText, setReplaceText, findCount, runFind, findStep, replaceOne, replaceEvery, closeFind, tablePicker, setTablePicker, activeTabKey, adapter, applyLink, busy, checkRoundTrip, chooseWorkspace, closeTabs, closeWorkspace, createEntry, desktop, detachTab, discardDraft, document, draftPreview, drafts, draftsOpen, editorHost, exportPage, exportSnapshotMD, flushSourceText, imageAltOpen, imageAltText, imageInput, imageInputAction, linkHref, linkOpen, loadChildren, newDocument, newEntryName, newEntryType, onPreviewClick, onAnswerClick, openDocument, openPath, openTablePickerFromToolbar, openWorkspaceEntry, persistenceLabel, previewDraft, previewHtml, previewPending, previewRoot, recoverDraft, renameEntry, moveEntry, renameName, renaming, reorderTabs, saveDocument, selectSample, selectedEntry, session, sessionRef, setDraftsOpen, setImageAltOpen, setImageAltText, setLinkHref, setLinkOpen, setNewEntryName, setNewEntryType, setRenameName, setRenaming, setSelectedDirectory, setSelectedEntry, setSettingsOpen, setSettingsTab, setSourceView, setStatus, settings, settingsOpen, settingsTab, sidebarOpen, sourceEditor, sourceView: sourceShown, status, switchTab, switchToSource, switchToVisual, t, tabDragRef, tabs, toggleDirectory, toolbar, trashEntry, tree, updateSession, workspaces }, STABLE_EXCEPT)
+  // An image document is loaded by the webview itself, through the asset scheme and the grant's key (T155).
+  const imageSrc = document.kind !== 'image' ? null : document.assetKey ? documentImageUrl(document.assetKey, document.revision) : previewImage.current || null
+  const registerImage = (handle: ImageHandle | null) => { imageView.current = handle }
+  return useStableFunctions({ imageSrc, registerImage, remoteState, openSettings, openBodyMenu, openTabMenu, openEntryMenu, openRootMenu, documentRename, setDocumentRename, confirmDocumentRename, updateSettings, activeEntryToken: document.entryToken, findCapped, queueFind, plain, isPdf, tableView, setTableView, pdfBridge, pdfPages: pdfPages?.id === document.id ? pdfPages.pages : null, selectedDirectory, previewPartial, ai, panel, setPanel, defaultApp, systemFonts, loadSystemFonts, pickStyle, toggleDayNight, latinLayout, style, sourceDark, reading, setReading, lightbox, setLightbox, openImageFromClick, findOptions, findRegexBlocked, setFindOptions, scheduleDerivedRefresh, wordCounts, openSearchHit, runWorkspaceSearch, searchQuery, searchState, setSearchQuery, goToOutlineItem, outlineItems, notice, setNotice, activeConflict, showDiskDiff, useDiskVersion, saveConflictCopyAs, refreshDrafts, diskDiff, setDiskDiff, findOpen, findQuery, setFindQuery, replaceText, setReplaceText, findCount, runFind, findStep, replaceOne, replaceEvery, closeFind, tablePicker, setTablePicker, activeTabKey, adapter, applyLink, busy, checkRoundTrip, chooseWorkspace, closeTabs, closeWorkspace, createEntry, desktop, detachTab, discardDraft, document, draftPreview, drafts, draftsOpen, editorHost, exportPage, exportSnapshotMD, flushSourceText, imageAltOpen, imageAltText, imageInput, imageInputAction, linkHref, linkOpen, loadChildren, newDocument, newEntryName, newEntryType, onPreviewClick, onAnswerClick, openDocument, openPath, openTablePickerFromToolbar, openWorkspaceEntry, persistenceLabel, previewDraft, previewHtml, previewPending, previewRoot, recoverDraft, renameEntry, moveEntry, renameName, renaming, reorderTabs, saveDocument, selectSample, selectedEntry, session, sessionRef, setDraftsOpen, setImageAltOpen, setImageAltText, setLinkHref, setLinkOpen, setNewEntryName, setNewEntryType, setRenameName, setRenaming, setSelectedDirectory, setSelectedEntry, setSettingsOpen, setSettingsTab, setSourceView, setStatus, settings, settingsOpen, settingsTab, sidebarOpen, sourceEditor, sourceView: sourceShown, status, switchTab, switchToSource, switchToVisual, t, tabDragRef, tabs, toggleDirectory, toolbar, trashEntry, tree, updateSession, workspaces }, STABLE_EXCEPT)
 }
 
 export type DocumentWorkspace = ReturnType<typeof useDocumentWorkspace>

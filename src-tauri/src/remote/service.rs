@@ -104,7 +104,7 @@ impl RemoteService {
         let (windows, tabs, settings, assets, seer, pairer, trasher) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
         let hooks = Hooks {
             open_folders: Box::new(move || open_folders(&windows)),
-            open_files: Box::new(move || tabs.state::<crate::documents::DocumentStore>().open_paths()),
+            open_files: Box::new(move || tabs.state::<crate::documents::DocumentStore>().open_paths().into_iter().filter(|path| super::read::readable(path)).collect()),
             reading: Box::new(move || crate::settings::reading_settings(&settings)),
             assets: Box::new(move |path| crate::app_assets::bundled(&assets, path)),
             seen: Box::new(move |_| seer.state::<RemoteService>().request_seen(&seer)),

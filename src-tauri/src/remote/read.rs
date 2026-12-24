@@ -27,11 +27,15 @@ fn open_folder(root: &Path, parts: &[&str]) -> Result<File, String> {
     Ok(folder)
 }
 
+/// What the phone lists and reads: the files the sidebar shows, apart from image files, which Mino Reader has no
+/// view for (T155). The images a document shows still come through `image`.
+pub(crate) fn readable(name: &Path) -> bool { DocumentKind::of(name).is_some_and(|kind| kind != DocumentKind::Image) }
+
 /// Opens a regular file inside the shared folder, with its kind. `O_NONBLOCK` keeps a FIFO from blocking.
 fn open_document(root: &Path, path: &str) -> Result<(File, DocumentKind), String> {
     let parts = parts(path)?;
     let (name, folders) = parts.split_last().ok_or(codes::OUT_OF_SCOPE)?;
-    let kind = DocumentKind::of(Path::new(name)).ok_or(codes::UNSUPPORTED_FORMAT)?;
+    let kind = DocumentKind::of(Path::new(name)).filter(|_| readable(Path::new(name))).ok_or(codes::UNSUPPORTED_FORMAT)?;
     let file = open_regular(root, folders, name)?;
     Ok((file, kind))
 }
@@ -54,7 +58,7 @@ pub fn list(root: &Path, path: &str, offset: usize) -> Result<ListPage, String> 
         let Ok(Some(stat)) = stat_at(&folder, &entry_c_name(&name)?) else { continue };
         let directory = match stat.st_mode & libc::S_IFMT {
             libc::S_IFDIR => true,
-            libc::S_IFREG if crate::workspace::is_document(Path::new(text)) => false,
+            libc::S_IFREG if readable(Path::new(text)) => false,
             _ => continue,
         };
         let modified = (!directory).then(|| u64::try_from(stat.st_mtime).unwrap_or(0));
@@ -76,7 +80,7 @@ pub fn entry(root: &Path, path: &str) -> Result<std::path::PathBuf, String> {
     let stat = stat_at(&folder, &entry_c_name(OsStr::new(name))?)?.ok_or(codes::NOT_FOUND)?;
     match stat.st_mode & libc::S_IFMT {
         libc::S_IFDIR => {}
-        libc::S_IFREG if crate::workspace::is_document(Path::new(name)) => {}
+        libc::S_IFREG if readable(Path::new(name)) => {}
         _ => return Err(codes::OUT_OF_SCOPE.into()),
     }
     let base = std::fs::canonicalize(root).map_err(|_| codes::NOT_FOUND)?;
@@ -180,6 +184,8 @@ mod tests {
         fs::write(root.join("Alpha.txt"), "alpha").unwrap();
         fs::write(root.join("doc.pdf"), b"%PDF-1.7\n0123456789").unwrap();
         fs::write(root.join("fake.pdf"), b"not a pdf").unwrap();
+        // An image file is in the sidebar on the Mac but not on the phone (T155).
+        fs::write(root.join("photo.png"), b"\x89PNG\r\n\x1a\n").unwrap();
         fs::write(root.join(".mino-backup-readme.md-1.bak"), "old").unwrap();
         fs::write(outside.join("secret.md"), "needle outside").unwrap();
         fs::write(outside.join("secret.png"), b"\x89PNG").unwrap();
@@ -271,6 +277,8 @@ mod tests {
         assert_eq!(range(&root, "doc.pdf", &pdf.revision, 0, MAX_RANGE + 1), Err("INVALID_RANGE".into()));
         assert_eq!(range(&root, "readme.md", &pdf.revision, 0, 1), Err("OUT_OF_SCOPE".into()));
         assert_eq!(document(&root, "fake.pdf"), Err("UNSUPPORTED_FORMAT".into()));
+        assert_eq!(document(&root, "photo.png"), Err("UNSUPPORTED_FORMAT".into()));
+        assert_eq!(entry(&root, "photo.png"), Err("OUT_OF_SCOPE".into()));
         fs::write(root.join("replacement.pdf"), b"%PDF-1.4\nother content").unwrap();
         fs::rename(root.join("replacement.pdf"), root.join("doc.pdf")).unwrap();
         assert_eq!(range(&root, "doc.pdf", &pdf.revision, 0, 5), Err("CHANGED".into()));

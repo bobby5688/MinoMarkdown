@@ -33,6 +33,11 @@ export function htmlImageSource(src: string, assetKey: string): string | null {
   return path === null ? null : assetUrl(assetKey, path)
 }
 
+/** The address of an image file opened as a document (T155): its key alone. The revision only makes a changed file a new address. */
+export function documentImageUrl(assetKey: string, revision: string): string {
+  return `${prefix}${assetKey}?${revision}`
+}
+
 export function isAssetUrl(url: string): boolean {
   return url.startsWith(prefix)
 }

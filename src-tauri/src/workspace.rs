@@ -58,14 +58,14 @@ pub(crate) fn ignored(name: &str) -> bool { name.starts_with('.') || matches!(na
 fn valid_name(name: &str, directory: bool) -> bool {
     !name.is_empty() && name.len() <= 200 && name == name.trim() && !ignored(name) && !name.contains(['/', '\\', ':']) && !name.chars().any(char::is_control) && (directory || file_kinds::is_text_path(Path::new(name)))
 }
-/// A file keeps its kind when renamed, so a document that is open stays what it was opened as. A PDF may be
-/// renamed, though one cannot be created.
+/// A file keeps its kind when renamed, so a document that is open stays what it was opened as. A PDF or an image
+/// may be renamed, though one cannot be created.
 pub(crate) fn valid_rename(current: &Path, name: &str, directory: bool) -> bool {
     if directory { return valid_name(name, true); }
     let kind = DocumentKind::of(Path::new(name));
     if kind.is_none() || kind != DocumentKind::of(current) { return false; }
-    // The name rules are those of a text file; only the extension differs for a PDF.
-    if kind == Some(DocumentKind::Pdf) { valid_name(&Path::new(name).with_extension("md").to_string_lossy(), false) && name == name.trim() } else { valid_name(name, false) }
+    // The name rules are those of a text file; only the extension differs for a PDF or an image.
+    if kind.is_some_and(|kind| !kind.is_text()) { valid_name(&Path::new(name).with_extension("md").to_string_lossy(), false) && name == name.trim() } else { valid_name(name, false) }
 }
 
 #[cfg(target_os = "macos")]
@@ -1148,8 +1148,8 @@ mod tests {
     #[test]
     fn a_rename_keeps_the_kind_of_the_file() {
         let (md, txt, pdf) = (Path::new("/w/a.md"), Path::new("/w/a.txt"), Path::new("/w/a.pdf"));
-        assert!(valid_rename(md, "b.md", false) && valid_rename(md, "b.markdown", false) && valid_rename(txt, "b.text", false) && valid_rename(pdf, "手册 v2.pdf", false));
-        for (current, name) in [(md, "b.txt"), (txt, "b.md"), (txt, "b.json"), (pdf, "b.txt"), (md, "b.pdf"), (pdf, "../b.pdf"), (pdf, ".b.pdf"), (pdf, "a/b.pdf"), (txt, "b")] { assert!(!valid_rename(current, name, false), "{name}"); }
+        assert!(valid_rename(md, "b.md", false) && valid_rename(md, "b.markdown", false) && valid_rename(txt, "b.text", false) && valid_rename(pdf, "手册 v2.pdf", false) && valid_rename(Path::new("/w/a.png"), "照片 2.jpg", false));
+        for (current, name) in [(md, "b.txt"), (txt, "b.md"), (txt, "b.json"), (pdf, "b.txt"), (md, "b.pdf"), (md, "b.png"), (pdf, "b.png"), (pdf, "../b.pdf"), (pdf, ".b.pdf"), (pdf, "a/b.pdf"), (txt, "b")] { assert!(!valid_rename(current, name, false), "{name}"); }
         assert!(valid_rename(Path::new("/w/dir"), "新目录", true) && !valid_rename(Path::new("/w/dir"), "a/b", true));
     }
 }

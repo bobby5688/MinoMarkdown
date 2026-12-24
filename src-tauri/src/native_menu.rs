@@ -191,6 +191,8 @@ pub fn enabled_for(id: &str, kind: &str) -> bool {
     match kind {
         // A PDF is read-only: nothing to save, export, print from here or switch to source.
         "pdf" => !(formatting || matches!(id, "save" | "save-as" | "export-md" | "export-text" | "export-pdf" | "export-html" | "print" | "toggle-source" | "toggle-reading")),
+        // An image is only looked at (T155), and has no text to find.
+        "image" => enabled_for(id, "pdf") && id != "find",
         // Text and source files have no Markdown structure.
         "text" | "code" => !(formatting || matches!(id, "export-md" | "export-text" | "toggle-source")),
         _ => true,
@@ -240,7 +242,7 @@ fn kind_changes(kind: &str) -> bool {
 #[tauri::command]
 pub fn set_menu_state(app: AppHandle, window: tauri::WebviewWindow, kind: String) -> Result<(), String> {
     crate::require_workspace_window(&window)?;
-    if !matches!(kind.as_str(), "markdown" | "text" | "code" | "pdf") { return Err("INVALID_KIND".into()); }
+    if !matches!(kind.as_str(), "markdown" | "text" | "code" | "pdf" | "image") { return Err("INVALID_KIND".into()); }
     if !kind_changes(&kind) { return Ok(()); }
     let handle = app.clone();
     app.run_on_main_thread(move || set_document_kind(&handle, &kind)).map_err(|_| "IO_ERROR".into())
@@ -353,6 +355,8 @@ mod tests {
         for (id, _) in MENU_ITEMS { assert!(enabled_for(id, "markdown"), "{id}"); }
         for id in ["save", "save-as", "export-md", "export-text", "export-pdf", "export-html", "print", "toggle-source", "toggle-reading", "format", "format-bold", "transform-upper"] { assert!(!enabled_for(id, "pdf"), "{id}"); }
         for id in ["new", "open", "open-folder", "open-path", "close-tab", "find", "zoom-in", "zoom-out", "zoom-reset", "view-outline", "view-sidebar", "preferences", "quit", "new-window", "recover-drafts"] { for kind in ["pdf", "text", "code"] { assert!(enabled_for(id, kind), "{id} {kind}"); } }
+        for id in ["find", "save", "save-as", "export-pdf", "print", "toggle-reading", "format-bold"] { assert!(!enabled_for(id, "image"), "{id}"); }
+        for id in ["open", "close-tab", "zoom-in", "zoom-out", "zoom-reset", "view-sidebar", "preferences"] { assert!(enabled_for(id, "image"), "{id}"); }
         for kind in ["text", "code"] {
             for id in ["save", "save-as", "export-pdf", "export-html", "print", "toggle-reading"] { assert!(enabled_for(id, kind), "{id} {kind}"); }
             for id in ["export-md", "export-text", "toggle-source", "format", "format-heading1", "format-link", "transform", "transform-lower"] { assert!(!enabled_for(id, kind), "{id} {kind}"); }
