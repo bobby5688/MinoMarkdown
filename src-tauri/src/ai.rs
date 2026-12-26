@@ -7,13 +7,15 @@ use crate::keychain::KeychainStore;
 use crate::keychain::MemoryStore;
 use crate::keychain::SecretStore;
 use serde::{Deserialize, Serialize};
-use std::{collections::{BTreeMap, BTreeSet, HashMap}, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
+use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet, HashMap}, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewWindow};
 
 const KEYCHAIN_SERVICE: &str = "app.mino.markdown.ai";
 const CONFIG_LIMIT_BYTES: u64 = 16 * 1024;
 const MAX_BASE_URL_CHARS: usize = 300;
 const MAX_MODEL_CHARS: usize = 100;
+/// Stands for a model not chosen yet; the page replaces it from the service's list (`AUTO_MODEL` in client.ts).
+const AUTO_MODEL: &str = "auto-select";
 const MAX_KEY_CHARS: usize = 400;
 const MAX_MESSAGES: usize = 64;
 const MAX_CONTENT_BYTES: usize = 600 * 1024;
@@ -118,7 +120,7 @@ fn provider_defaults(provider: &str) -> Option<(&'static str, &'static str)> {
     match provider {
         "deepseek" => Some(("https://api.deepseek.com/v1", "deepseek-chat")),
         "openai" => Some(("https://api.openai.com/v1", "gpt-4o-mini")),
-        "anthropic" => Some(("https://api.anthropic.com", "claude-opus-5-5")),
+        "anthropic" => Some(("https://api.anthropic.com", "claude-opus-5-6")),
         _ => None,
     }
 }
@@ -411,6 +413,9 @@ struct ChatRequest {
     messages: Vec<ChatMessage>,
     #[serde(default)]
     temperature: Option<f32>,
+    /// How much the model thinks before it answers: `low`, `medium` or `high`. Absent, the service decides.
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -420,6 +425,8 @@ struct WireBody<'a> {
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
 }
 
 #[derive(Clone, Copy)]
@@ -433,6 +440,8 @@ struct Timing {
 }
 
 const TIMING: Timing = Timing { connect: Duration::from_secs(15), idle: Duration::from_secs(60), flush: Duration::from_millis(30) };
+/// A model that thinks hard may send nothing for minutes before its answer starts.
+const CHAT_TIMING: Timing = Timing { idle: Duration::from_secs(180), ..TIMING };
 
 struct ChatCall {
     base_url: String,
@@ -442,6 +451,7 @@ struct ChatCall {
     key: Option<String>,
     messages: Vec<ChatMessage>,
     temperature: Option<f32>,
+    effort: Option<String>,
     /// The live HTTP thread count this call's thread is counted in.
     threads: Arc<AtomicUsize>,
 }
@@ -460,6 +470,7 @@ fn valid_request_id(id: &str) -> bool { (1..=64).contains(&id.len()) && id.bytes
 fn valid_shape(request: &ChatRequest) -> bool {
     request.messages.iter().all(|message| matches!(message.role.as_str(), "system" | "user" | "assistant"))
         && request.temperature.is_none_or(|value| value.is_finite() && (0.0..=2.0).contains(&value))
+        && request.effort.as_deref().is_none_or(|level| matches!(level, "low" | "medium" | "high"))
 }
 
 fn too_large(messages: &[ChatMessage]) -> bool {
@@ -588,12 +599,13 @@ fn endpoint(url: &Url, anthropic: bool, path: &str) -> String {
 }
 
 /// The body of an Anthropic messages request: system text apart, the conversation after it.
-fn anthropic_body(model: &str, messages: &[ChatMessage], temperature: Option<f32>) -> serde_json::Value {
+fn anthropic_body(model: &str, messages: &[ChatMessage], temperature: Option<f32>, effort: Option<&str>) -> serde_json::Value {
     let system = messages.iter().filter(|message| message.role == "system").map(|message| message.content.as_str()).collect::<Vec<_>>().join("\n\n");
     let turns: Vec<&ChatMessage> = messages.iter().filter(|message| message.role != "system").collect();
     let mut body = serde_json::json!({ "model": model, "max_tokens": ANTHROPIC_MAX_TOKENS, "messages": turns, "stream": true });
     if !system.is_empty() { body["system"] = system.into(); }
     if let Some(temperature) = temperature { body["temperature"] = temperature.into(); }
+    if let Some(effort) = effort { body["output_config"] = serde_json::json!({ "effort": effort }); }
     body
 }
 
@@ -634,8 +646,8 @@ fn stream_chat(call: ChatCall, timing: Timing, cancel: &AtomicBool, sink: &mut d
     let anthropic = call.api == "anthropic";
     // The normalized form is sent, so the host that was validated is the host that is contacted.
     let endpoint = endpoint(&url, anthropic, if anthropic { "messages" } else { "chat/completions" });
-    let body = if anthropic { serde_json::to_vec(&anthropic_body(&call.model, &call.messages, call.temperature)) }
-        else { serde_json::to_vec(&WireBody { model: &call.model, messages: &call.messages, stream: true, temperature: call.temperature }) }.map_err(|_| "AI_BAD_RESPONSE")?;
+    let body = if anthropic { serde_json::to_vec(&anthropic_body(&call.model, &call.messages, call.temperature, call.effort.as_deref())) }
+        else { serde_json::to_vec(&WireBody { model: &call.model, messages: &call.messages, stream: true, temperature: call.temperature, reasoning_effort: call.effort.as_deref() }) }.map_err(|_| "AI_BAD_RESPONSE")?;
     let key = call.key;
     let stop = Arc::new(AtomicBool::new(false));
     let _stop_on_return = StopOnDrop(stop.clone());
@@ -700,22 +712,30 @@ fn check_access(config: &AiConfig, secrets: &dyn SecretStore) -> Result<Option<S
 /// The gates of a chat: those of every request, then the size of the messages.
 fn check_gates(config: &AiConfig, secrets: &dyn SecretStore, messages: &[ChatMessage]) -> Result<Option<String>, String> {
     let key = check_access(config, secrets)?;
+    if config.model == AUTO_MODEL { return Err("AI_NO_MODEL".into()); }
     if too_large(messages) { return Err("AI_TOO_LARGE".into()); }
     Ok(key)
 }
 
-/// Reads the ids out of a model list: sorted, without repeats, and only ids a config accepts. The list is the
+/// Reads the ids out of a model list: newest first where the service dates them (`created` in seconds, or
+/// `created_at` in ISO 8601), then by name, without repeats, and only ids a config accepts. The list is the
 /// `data` array of OpenAI and Anthropic, or, as some gateways answer, a `models` array or an object keyed by id.
 fn parse_models(body: &[u8]) -> Result<Vec<String>, String> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| "AI_BAD_RESPONSE")?;
-    let id_of = |model: &'_ serde_json::Value| -> Option<String> { model.get("id").and_then(|id| id.as_str()).map(str::to_owned) };
-    let listed: Vec<String> = match (value.get("data"), value.get("models")) {
-        (Some(serde_json::Value::Array(rows)), _) | (_, Some(serde_json::Value::Array(rows))) => rows.iter().filter_map(id_of).collect(),
-        (_, Some(serde_json::Value::Object(rows))) => rows.keys().cloned().collect(),
+    // One service dates its models in one way, so the two forms never have to be compared with each other.
+    let dated = |id: &str, model: &serde_json::Value| {
+        let seconds = model.get("created").and_then(serde_json::Value::as_i64).unwrap_or(0);
+        let date = model.get("created_at").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+        (Reverse((seconds, date)), id.to_owned())
+    };
+    let mut listed: Vec<_> = match (value.get("data"), value.get("models")) {
+        (Some(serde_json::Value::Array(rows)), _) | (_, Some(serde_json::Value::Array(rows))) => rows.iter().filter_map(|row| Some(dated(row.get("id")?.as_str()?, row))).collect(),
+        (_, Some(serde_json::Value::Object(rows))) => rows.iter().map(|(id, row)| dated(id, row)).collect(),
         _ => return Err("AI_BAD_RESPONSE".into()),
     };
-    let ids: BTreeSet<String> = listed.into_iter().filter(|id| valid_model(id)).collect();
-    Ok(ids.into_iter().take(MAX_MODELS).collect())
+    listed.sort();
+    let mut seen = BTreeSet::new();
+    Ok(listed.into_iter().map(|(_, id)| id).filter(|id| valid_model(id) && seen.insert(id.clone())).take(MAX_MODELS).collect())
 }
 
 /// Asks the service which models it offers. Only the key is sent; no document content is involved.
@@ -748,7 +768,7 @@ fn run_chat(config: &AiConfig, state: &AiState, ticket: &Ticket, request: ChatRe
     if !valid_shape(&request) { return Err("AI_INVALID_REQUEST".into()); }
     let key = check_gates(config, state.secrets.as_ref(), &request.messages)?;
     if state.active() > MAX_CONCURRENT || state.http_threads.load(Ordering::SeqCst) >= MAX_CONCURRENT { return Err("AI_BUSY".into()); }
-    let call = ChatCall { base_url: config.base_url.clone(), model: config.model.clone(), api: config.api.clone(), key, messages: request.messages, temperature: request.temperature, threads: state.http_threads.clone() };
+    let call = ChatCall { base_url: config.base_url.clone(), model: config.model.clone(), api: config.api.clone(), key, messages: request.messages, temperature: request.temperature, effort: request.effort, threads: state.http_threads.clone() };
     stream_chat(call, timing, &ticket.cancel, sink)
 }
 
@@ -822,7 +842,7 @@ fn chat_blocking(app: &AppHandle, label: &str, request: serde_json::Value) -> Re
     let id = request.request_id.clone();
     let result = path(app).and_then(|file| {
         let config = read_at(&file);
-        run_chat(&config, &state, &ticket, request, TIMING, &mut |text| {
+        run_chat(&config, &state, &ticket, request, CHAT_TIMING, &mut |text| {
             let _ = app.emit_to(label, "ai-stream", serde_json::json!({ "requestId": id, "kind": "delta", "text": text }));
         })
     });
@@ -901,7 +921,7 @@ mod tests {
     fn delta(text: &str) -> String { format!("data: {}\n\n", serde_json::json!({ "id": "c1", "choices": [{ "index": 0, "delta": { "content": text } }] })) }
     fn message(role: &str, content: &str) -> ChatMessage { ChatMessage { role: role.into(), content: content.into() } }
     fn call(base_url: &str, key: Option<&str>) -> ChatCall {
-        ChatCall { base_url: base_url.into(), model: "deepseek-chat".into(), api: "openai".into(), key: key.map(str::to_owned), messages: vec![message("system", "简洁回答"), message("user", "你好")], temperature: None, threads: Arc::default() }
+        ChatCall { base_url: base_url.into(), model: "deepseek-chat".into(), api: "openai".into(), key: key.map(str::to_owned), messages: vec![message("system", "简洁回答"), message("user", "你好")], temperature: None, effort: None, threads: Arc::default() }
     }
     fn collect(call: ChatCall, timing: Timing, cancel: &AtomicBool) -> (Result<(), String>, Vec<String>) {
         let mut deltas = Vec::new();
@@ -916,7 +936,7 @@ mod tests {
     fn ready_config(base_url: &str) -> AiConfig {
         AiConfig { schema_version: 1, enabled: true, consented: true, provider: "custom".into(), base_url: base_url.into(), model: "local-model".into(), api: default_api(), providers: BTreeMap::new(), custom_providers: BTreeMap::new() }
     }
-    fn request(messages: Vec<ChatMessage>) -> ChatRequest { ChatRequest { request_id: "r1".into(), messages, temperature: None } }
+    fn request(messages: Vec<ChatMessage>) -> ChatRequest { ChatRequest { request_id: "r1".into(), messages, temperature: None, effort: None } }
     fn run(config: &AiConfig, state: &AiState, request: ChatRequest) -> (Result<(), String>, String) {
         let ticket = state.begin(&request.request_id, "main").unwrap();
         let mut text = String::new();
@@ -1016,6 +1036,7 @@ mod tests {
         anthropic.api = "anthropic".into();
         anthropic.model = "claude-test".into();
         anthropic.temperature = Some(0.5);
+        anthropic.effort = Some("low".into());
         let (result, deltas) = collect(anthropic, FAST, &AtomicBool::new(false));
         assert_eq!((result, deltas.concat().as_str()), (Ok(()), "你好"));
         let (head, body) = receiver.recv().unwrap();
@@ -1025,7 +1046,7 @@ mod tests {
         assert!(head.contains("\r\nanthropic-version: 2023-06-01\r\n"), "{head}");
         assert!(!head.contains("authorization"), "{head}");
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body, serde_json::json!({ "model": "claude-test", "max_tokens": 32000, "stream": true, "temperature": 0.5, "system": "简洁回答", "messages": [{ "role": "user", "content": "你好" }] }));
+        assert_eq!(body, serde_json::json!({ "model": "claude-test", "max_tokens": 32000, "stream": true, "temperature": 0.5, "output_config": { "effort": "low" }, "system": "简洁回答", "messages": [{ "role": "user", "content": "你好" }] }));
 
         let url = |raw: &str| parse_base_url(raw).unwrap();
         assert_eq!(endpoint(&url("https://api.anthropic.com"), true, "messages"), "https://api.anthropic.com/v1/messages");
@@ -1060,6 +1081,21 @@ mod tests {
         assert_eq!(parse_models(br#"{"models":[{"id":"b"},{"id":"a"},{"name":"no-id"}]}"#), Ok(vec!["a".to_owned(), "b".to_owned()]));
         assert_eq!(parse_models(br#"{"models":{"z/one":{"limit":1},"bad id":{}}}"#), Ok(vec!["z/one".to_owned()]));
         assert_eq!(parse_models(br#"{"object":"list"}"#), Err("AI_BAD_RESPONSE".into()));
+    }
+
+    #[test]
+    fn a_chat_without_a_chosen_model_is_refused_but_the_list_can_be_asked_for() {
+        let config = AiConfig { model: AUTO_MODEL.into(), ..ready_config("http://127.0.0.1:9/v1") };
+        let state = memory_state();
+        assert!(valid(&config));
+        assert_eq!(check_gates(&config, state.secrets.as_ref(), &[message("user", "你好")]), Err("AI_NO_MODEL".into()));
+        assert_eq!(check_access(&config, state.secrets.as_ref()), Ok(None));
+    }
+
+    #[test]
+    fn a_model_list_with_dates_is_read_newest_first() {
+        assert_eq!(parse_models(br#"{"data":[{"id":"a-old","created":100},{"id":"undated"},{"id":"z-new","created":300},{"id":"b-old","created":100}]}"#).unwrap(), ["z-new", "a-old", "b-old", "undated"]);
+        assert_eq!(parse_models(br#"{"data":[{"id":"a","created_at":"2025-02-19T00:00:00Z"},{"id":"b","created_at":"2026-12-01T00:00:00Z"}]}"#).unwrap(), ["b", "a"]);
     }
 
     #[test]
@@ -1105,7 +1141,7 @@ mod tests {
         assert_eq!(apply_patch(&deepseek, serde_json::json!({ "api": "anthropic" })), Err("AI_INVALID_CONFIG".into()));
         // Claude, the built-in Anthropic service, starts on its own address and protocol and keeps that protocol.
         let claude = apply_patch(&deepseek, serde_json::json!({ "provider": "anthropic" })).unwrap();
-        assert_eq!((claude.base_url.as_str(), claude.model.as_str(), claude.api.as_str()), ("https://api.anthropic.com", "claude-opus-5-5", "anthropic"));
+        assert_eq!((claude.base_url.as_str(), claude.model.as_str(), claude.api.as_str()), ("https://api.anthropic.com", "claude-opus-5-6", "anthropic"));
         assert_eq!(apply_patch(&claude, serde_json::json!({ "api": "openai" })), Err("AI_INVALID_CONFIG".into()));
         assert_eq!(apply_patch(&claude, serde_json::json!({ "provider": "deepseek" })).unwrap().api, "openai");
         assert_eq!(apply_patch(&both, serde_json::json!({ "api": "gemini" })), Err("AI_INVALID_CONFIG".into()));
@@ -1175,6 +1211,7 @@ mod tests {
         });
         let mut with_temperature = call(&format!("{base}/"), Some(SECRET));
         with_temperature.temperature = Some(0.7);
+        with_temperature.effort = Some("high".into());
         let (result, deltas) = collect(with_temperature, FAST, &AtomicBool::new(false));
         assert_eq!((result, deltas.concat().as_str()), (Ok(()), "ok"));
         let (head, body) = receiver.recv().unwrap();
@@ -1183,7 +1220,7 @@ mod tests {
         assert!(head.contains(&format!("\r\nauthorization: bearer {}\r\n", SECRET.to_ascii_lowercase())), "{head}");
         assert!(head.contains("\r\ncontent-type: application/json\r\n"));
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body, serde_json::json!({ "model": "deepseek-chat", "stream": true, "temperature": 0.7, "messages": [{ "role": "system", "content": "简洁回答" }, { "role": "user", "content": "你好" }] }));
+        assert_eq!(body, serde_json::json!({ "model": "deepseek-chat", "stream": true, "temperature": 0.7, "reasoning_effort": "high", "messages": [{ "role": "system", "content": "简洁回答" }, { "role": "user", "content": "你好" }] }));
 
         // Without a key or a temperature, neither the header nor the field is sent.
         let (sender, receiver) = mpsc::channel();
@@ -1194,7 +1231,9 @@ mod tests {
         assert_eq!(collect(call(&base, None), FAST, &AtomicBool::new(false)), (Ok(()), vec![]));
         let (head, body) = receiver.recv().unwrap();
         assert!(!head.to_ascii_lowercase().contains("authorization"));
-        assert!(serde_json::from_str::<serde_json::Value>(&body).unwrap().get("temperature").is_none());
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(body.get("temperature").is_none() && body.get("reasoning_effort").is_none());
+        assert!(!valid_shape(&ChatRequest { effort: Some("extreme".into()), ..request(vec![message("user", "hi")]) }));
     }
 
     #[test]
@@ -1375,7 +1414,7 @@ mod tests {
         let config = ready_config("https://api.example.com/v1");
         let running: Vec<_> = ["r1", "r2", "r3", "r4"].iter().map(|id| state.begin(id, "main").unwrap()).collect();
         let fifth = state.begin("r5", "main").unwrap();
-        assert_eq!(run_chat(&config, &state, &fifth, ChatRequest { request_id: "r5".into(), messages: vec![message("user", "hi")], temperature: None }, FAST, &mut |_| {}), Err("AI_BUSY".into()));
+        assert_eq!(run_chat(&config, &state, &fifth, ChatRequest { request_id: "r5".into(), messages: vec![message("user", "hi")], temperature: None, effort: None }, FAST, &mut |_| {}), Err("AI_BUSY".into()));
         let mut disabled = config.clone();
         disabled.enabled = false;
         assert_eq!(run_chat(&disabled, &state, &fifth, request(vec![message("user", "hi")]), FAST, &mut |_| {}), Err("AI_DISABLED".into()));
@@ -1386,7 +1425,7 @@ mod tests {
         // HTTP threads of cancelled requests that have not ended yet count too.
         let lingering: Vec<_> = (0..MAX_CONCURRENT).map(|_| LiveThread::new(state.http_threads.clone())).collect();
         let next = state.begin("r6", "main").unwrap();
-        assert_eq!(run_chat(&config, &state, &next, ChatRequest { request_id: "r6".into(), messages: vec![message("user", "hi")], temperature: None }, FAST, &mut |_| {}), Err("AI_BUSY".into()));
+        assert_eq!(run_chat(&config, &state, &next, ChatRequest { request_id: "r6".into(), messages: vec![message("user", "hi")], temperature: None, effort: None }, FAST, &mut |_| {}), Err("AI_BUSY".into()));
         drop(lingering);
         assert_eq!(state.http_threads.load(Ordering::SeqCst), 0);
         drop(next);

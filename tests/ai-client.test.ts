@@ -204,14 +204,19 @@ describe('AI client', () => {
   })
 
   it('offers a short list of suggestions per provider and accepts any model id', () => {
-    expect(suggestedModels).toEqual({ deepseek: ['deepseek-chat', 'deepseek-reasoner'], openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.2', 'gpt-5.1', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano', 'gpt-4o', 'gpt-4o-mini'], anthropic: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], custom: [] })
-    expect(modelChoices('deepseek')).toEqual(['deepseek-chat', 'deepseek-reasoner'])
-    // Suggestions come first; what the service listed follows without repeats.
-    expect(modelChoices('openai', ['gpt-4.1', 'gpt-7', 'gpt-4o', 'o1', 'gpt-7'])).toEqual([...suggestedModels.openai, 'gpt-7', 'o1'])
+    expect(modelChoices('deepseek')).toEqual({ ids: suggestedModels.deepseek, listed: false })
+    // What the service listed replaces the suggestions, in the service's order; a list with nothing usable does not.
+    expect(modelChoices('openai', ['gpt-7', 'gpt-4.1', 'gpt-7', 'bad id'])).toEqual({ ids: ['gpt-7', 'gpt-4.1'], listed: true })
+    expect(modelChoices('openai', ['whisper-1'])).toEqual({ ids: suggestedModels.openai, listed: false })
     // A service's list loses what cannot answer a chat.
-    expect(chatModels(['gpt-6.2-sol', 'text-embedding-3-small', 'tts-1-hd', 'whisper-1', 'dall-e-3', 'gpt-image-2', 'gpt-4o-audio-preview', 'gpt-4o-realtime-preview', 'gpt-4o-mini-transcribe', 'omni-moderation-latest', 'babbage-002', 'gpt-4o-search-preview', 'deepseek-chat', 'qwen2.5:7b', 'claude-opus-5-5']))
-      .toEqual(['gpt-6.2-sol', 'deepseek-chat', 'qwen2.5:7b', 'claude-opus-5-5'])
-    expect(modelChoices('custom', ['qwen2.5:7b', 'bad id'])).toEqual(['qwen2.5:7b'])
+    expect(chatModels('openai', ['gpt-6.2-sol', 'text-embedding-3-small', 'tts-1-hd', 'whisper-1', 'dall-e-3', 'gpt-image-2', 'gpt-4o-audio-preview', 'gpt-4o-realtime-preview', 'gpt-4o-mini-transcribe', 'omni-moderation-latest', 'babbage-002', 'gpt-4o-search-preview', 'gpt-5.5-pro', 'gpt-5.1-codex', 'sora-2']))
+      .toEqual(['gpt-6.2-sol'])
+    // `-pro` is only special at OpenAI.
+    expect(chatModels('openrouter', ['google/gemini-pro', 'qwen2.5:7b'])).toEqual(['google/gemini-pro', 'qwen2.5:7b'])
+    expect(chatModels('gemini', ['models/gemini-flash-latest', 'models/imagen-4', 'models/veo-3', 'models/gemini-nano-banana-3', 'BAAI/bge-m3', 'models/aqa'])).toEqual(['models/gemini-flash-latest'])
+    // A dated copy goes when the model itself is listed, and stays when it is the only name.
+    expect(chatModels('openai', ['gpt-4o-2024-08-06', 'gpt-4o'])).toEqual(['gpt-4o'])
+    expect(chatModels('anthropic', ['claude-haiku-4-5-20251001'])).toEqual(['claude-haiku-4-5-20251001'])
     for (const model of ['deepseek-chat', 'gpt-4o-mini', 'qwen2.5:7b', 'org/model_v1.2', 'ft:gpt-4o:org/custom', 'm'.repeat(100)]) expect(validModel(model), model).toBe(true)
     for (const model of ['', 'gpt 4', '模型', 'a"b', 'a\n', 'm'.repeat(101)]) expect(validModel(model), model).toBe(false)
   })

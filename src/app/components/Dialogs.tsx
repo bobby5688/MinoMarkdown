@@ -1,3 +1,4 @@
+import { isImeKey } from '../ime'
 import { ModalBackdrop } from './FocusTrap'
 import { errorText, type DocumentWorkspace } from '../useDocumentWorkspace'
 import { X } from 'lucide-react'
@@ -10,7 +11,7 @@ export function DocumentRenameDialog({ workspace: w }: { workspace: DocumentWork
   return <ModalBackdrop onClose={close}>
     <section className="drafts-dialog rename-dialog" role="dialog" aria-modal="true" aria-label={t('重命名文档')}>
       <div className="settings-title"><h2>{t('重命名文档')}</h2><button type="button" aria-label={t('取消')} onClick={close}><X aria-hidden="true" /></button></div>
-      <label className="rename-field">{t('新名称')}<input autoFocus value={documentRename.name} spellCheck={false} onFocus={(event) => { const dot = event.target.value.lastIndexOf('.'); event.target.setSelectionRange(0, dot > 0 ? dot : event.target.value.length) }} onChange={(event) => setDocumentRename({ ...documentRename, name: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void confirmDocumentRename(); if (event.key === 'Escape') close() }} /></label>
+      <label className="rename-field">{t('新名称')}<input autoFocus value={documentRename.name} spellCheck={false} onFocus={(event) => { const dot = event.target.value.lastIndexOf('.'); event.target.setSelectionRange(0, dot > 0 ? dot : event.target.value.length) }} onChange={(event) => setDocumentRename({ ...documentRename, name: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter' && !isImeKey(event)) void confirmDocumentRename(); if (event.key === 'Escape') close() }} /></label>
       <div className="settings-actions"><button type="button" onClick={close}>{t('取消')}</button><button type="button" disabled={!documentRename.name.trim()} onClick={() => void confirmDocumentRename()}>{t('确定')}</button></div>
     </section>
   </ModalBackdrop>

@@ -29,11 +29,10 @@ export const providerLabels: Record<AiProvider, string> = { deepseek: 'DeepSeek'
 /** The providers every configuration has; `providersOf` adds the user's own. */
 export const providerIds = Object.keys(providerLabels) as AiProvider[]
 /**
- * Common models per provider, newest first, offered as a starting point. Any model name the service accepts can be
- * typed instead, and "获取模型列表" adds what the account really has. OpenAI's list leaves out models that answer only
- * through its Responses API (`-pro`, `-codex`) and those retired on 2026-12-11 (`gpt-5`, `o3`).
+ * What is offered until the service has been asked for its own list, which then replaces this one (`modelChoices`).
+ * A new model therefore needs no change here.
  */
-export const suggestedModels: Record<AiProvider, readonly string[]> = { deepseek: ['deepseek-chat', 'deepseek-reasoner'], openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.2', 'gpt-5.1', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano', 'gpt-4o', 'gpt-4o-mini'], anthropic: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], custom: [] }
+export const suggestedModels: Record<AiProvider, readonly string[]> = { deepseek: ['deepseek-chat', 'deepseek-reasoner'], openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.2', 'gpt-5.1', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano', 'gpt-4o', 'gpt-4o-mini'], anthropic: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'], custom: [] }
 
 /** Every provider of a configuration, the built-in ones first, each with the name to show. */
 export function providersOf(config: AiConfig): { id: AiProvider; name: string; own: boolean }[] {
@@ -55,17 +54,68 @@ export function providerHasKey(config: AiConfig, provider: AiProvider): boolean 
   return config.keys?.[provider] ?? (provider === config.provider && config.hasKey)
 }
 
-/** The models to offer for a provider: its suggestions first, then what the service listed, without repeats. */
-/** Models a chat cannot use: what a service lists also has embeddings, speech, images and moderation. */
-const notChat = /(?:^|[-/_.])(?:embed|embedding|tts|whisper|transcribe|dall-e|image|audio|realtime|moderation|babbage|davinci|search-preview)(?:$|[-/_.:\d])/i
+/** Stands for a model not chosen yet: the first of the service's list takes its place. ai.rs sends no chat with it. */
+export const AUTO_MODEL = 'auto-select'
 
-/** The models of a service's list that can answer a chat. */
-export function chatModels(ids: readonly string[]): string[] {
-  return ids.filter((id) => !notChat.test(id))
+/** Models a chat cannot use: what a service lists also has embeddings, speech, images and moderation. */
+const notChat = /(?:^|[-/_.])(?:embed|embedding|tts|whisper|transcribe|dall-e|image|audio|realtime|moderation|babbage|davinci|search-preview|imagen|veo|lyria|banana|rerank|reranker|bge|ocr|asr|speech|video|aqa|cogview|cogvideox|seedream|seedance|flux)(?:$|[-/_.:\d])/i
+/** OpenAI's models that answer only through its Responses API or are not for chat. Elsewhere `-pro` is an ordinary name. */
+const notOpenAiChat = /-(?:pro|codex|deep-research|instruct|computer-use)(?:-|$)|^sora/
+
+/** The models of a service's list that can answer a chat, without the dated copies of a model that is listed itself. */
+export function chatModels(provider: AiProvider, ids: readonly string[]): string[] {
+  return [...new Set(ids)].filter((id) => {
+    const plain = id.replace(/-(?:\d{4}-\d{2}-\d{2}|\d{8})$/, '')
+    return validModel(id) && !notChat.test(id) && !(provider === 'openai' && notOpenAiChat.test(id)) && (plain === id || !ids.includes(plain))
+  })
 }
 
-export function modelChoices(provider: AiProvider, fetched: readonly string[] = []): string[] {
-  return [...new Set([...(suggestedModels[provider] ?? []), ...fetched])].filter(validModel)
+/** The models to offer for a provider: what the service listed, or the built-in suggestions while there is no list. */
+export function modelChoices(provider: AiProvider, fetched: readonly string[] | null = null): { ids: readonly string[]; listed: boolean } {
+  const ids = chatModels(provider, fetched ?? [])
+  return ids.length ? { ids, listed: true } : { ids: suggestedModels[provider] ?? [], listed: false }
+}
+
+/** A service on this Mac, which may be asked without a key. */
+export function isLoopback(baseUrl: string): boolean {
+  try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseUrl).hostname) } catch { return false }
+}
+
+/** The lists services gave, by provider and address, kept between runs so a new window offers them at once. */
+export type ModelLists = Record<string, { ids: string[]; at: number }>
+const LISTS_KEY = 'mino-ai-models'
+/** A list older than this is asked for again when the models are next shown. */
+export const MODELS_FRESH_MS = 6 * 60 * 60 * 1000
+
+export function loadModelLists(): ModelLists {
+  try {
+    const entries = Object.entries(JSON.parse(localStorage.getItem(LISTS_KEY) ?? '{}') as ModelLists)
+    return Object.fromEntries(entries.filter(([, list]) => Array.isArray(list?.ids) && list.ids.every((id) => typeof id === 'string') && typeof list.at === 'number'))
+  } catch { return {} }
+}
+/** Adds one list to the stored ones, which another window may have changed meanwhile. */
+export function saveModelList(source: string, ids: string[]): ModelLists {
+  const lists = { ...loadModelLists(), [source]: { ids, at: Date.now() } }
+  try { localStorage.setItem(LISTS_KEY, JSON.stringify(lists)) } catch { /* The lists then last for this window only. */ }
+  return lists
+}
+
+/** How much a model thinks before it answers. Without one, the service's own default applies. */
+export type AiEffort = 'low' | 'medium' | 'high'
+const effortLevels: readonly string[] = ['low', 'medium', 'high'] satisfies AiEffort[]
+const EFFORT_KEY = 'mino-ai-effort'
+
+/** The efforts the user chose, by provider, address and model. */
+export function loadEfforts(): Record<string, AiEffort> {
+  try {
+    return Object.fromEntries(Object.entries(JSON.parse(localStorage.getItem(EFFORT_KEY) ?? '{}') as Record<string, AiEffort>).filter(([, level]) => effortLevels.includes(level)))
+  } catch { return {} }
+}
+export function saveEffort(model: string, level: AiEffort | ''): Record<string, AiEffort> {
+  const { [model]: _, ...efforts } = loadEfforts()
+  if (level) efforts[model] = level
+  try { localStorage.setItem(EFFORT_KEY, JSON.stringify(efforts)) } catch { /* The choice then lasts for this window only. */ }
+  return efforts
 }
 
 function errorCode(error: unknown): string {
@@ -91,11 +141,11 @@ export class AiClient {
   }
 
   /** Sends a chat. `onDelta` receives each piece of text; `done` resolves with the whole answer or rejects with an error code. */
-  chat(messages: readonly ChatMessage[], onDelta: (text: string, whole: string) => void = () => undefined): AiChat {
+  chat(messages: readonly ChatMessage[], onDelta: (text: string, whole: string) => void = () => undefined, effort?: AiEffort): AiChat {
     const id = requestId()
     let whole = ''
     this.deltas.set(id, (text) => { whole += text; onDelta(text, whole) })
-    const done = this.transport.invoke<void>('ai_chat', { request: { requestId: id, messages } })
+    const done = this.transport.invoke<void>('ai_chat', { request: { requestId: id, messages, ...(effort && { effort }) } })
       // Events emitted just before the command returned may still be in the queue.
       .then(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
       .then(() => whole, (error: unknown) => { throw new Error(errorCode(error)) })

@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useAiAssistant, type AiAssistant, type AiAssistantInput, type AiSelection, type InsertPlacement } from '../src/app/aiAssistant'
 import { previewAiTransport } from '../src/app/previewSample'
-import { AiClient, type AiConfig, type AiProvider, type AiTransport } from '../src/features/ai/client'
+import { AiClient, AUTO_MODEL, loadModelLists, MODELS_FRESH_MS, type AiConfig, type AiProvider, type AiTransport } from '../src/features/ai/client'
 import { aiErrorText, CONTEXT_BUDGET, MAX_SUMMARY_PARTS, presets, selectionActions, type ChatMessage } from '../src/features/ai/prompts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-type ChatRequest = { requestId: string; messages: ChatMessage[] }
+type ChatRequest = { requestId: string; messages: ChatMessage[]; effort?: string }
 type Reply = string | string[] | { error: unknown } | 'pending'
 type Call = { command: string; args?: Record<string, unknown> }
 
@@ -89,7 +89,10 @@ function unmount() {
   root = null
   container = null
 }
-afterEach(unmount)
+/** jsdom gives this page no storage; the kept model lists need one. */
+const stored = new Map<string, string>()
+vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value) } })
+afterEach(() => { unmount(); stored.clear() })
 
 type Harness = {
   ai: () => AiAssistant
@@ -274,6 +277,96 @@ describe('AI assistant', () => {
     expect(status).toEqual([])
   })
 
+  it('asks for the models by itself when the drawer opens, and again only when the list is old', async () => {
+    const backend = fakeBackend()
+    const asked = () => backend.commands('ai_list_models').length
+    const first = await mount(backend.transport)
+    expect(asked()).toBe(0)
+    backend.models.push(['brand-new', 'deepseek-chat'])
+    await run(() => first.ai().setOpen(true))
+    expect(first.ai().fetchedModels).toEqual(['brand-new', 'deepseek-chat'])
+    unmount()
+    // Another window starts with the kept list and asks nothing while it is fresh.
+    const second = await mount(backend.transport)
+    expect(second.ai().fetchedModels).toEqual(['brand-new', 'deepseek-chat'])
+    await run(() => second.ai().setOpen(true))
+    expect(asked()).toBe(1)
+    unmount()
+    const lists = loadModelLists()
+    for (const list of Object.values(lists)) list.at -= MODELS_FRESH_MS
+    localStorage.setItem('mino-ai-models', JSON.stringify(lists))
+    const third = await mount(backend.transport)
+    await run(() => third.ai().setOpen(true))
+    expect(asked()).toBe(2)
+  })
+
+  it('asks for the new provider’s models when it is switched while another list is on its way', async () => {
+    const backend = fakeBackend({ keys: { deepseek: true, openai: true, custom: false } })
+    const { ai } = await mount(backend.transport)
+    backend.models.push('pending', ['gpt-7'])
+    await run(() => ai().setOpen(true))
+    await run(() => ai().saveConfig({ provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' }))
+    expect(ai()).toMatchObject({ fetchedModels: ['gpt-7'], modelsBusy: false })
+    backend.modelWaiting[0].resolve(['deepseek-chat'])
+    await settle()
+    expect(ai().fetchedModels).toEqual(['gpt-7'])
+  })
+
+  it('replaces the placeholder model with the first chat model of the list, and leaves a chosen one alone', async () => {
+    const backend = fakeBackend({ model: AUTO_MODEL })
+    const { ai } = await mount(backend.transport)
+    backend.models.push(['text-embedding-9', 'brand-new', 'older'])
+    await run(() => ai().setOpen(true))
+    expect(ai().config.model).toBe('brand-new')
+    await run(() => ai().pickModel('ep-my-endpoint'))
+    await run(() => ai().fetchModels())
+    expect(ai().config.model).toBe('ep-my-endpoint')
+  })
+
+  it('sends the effort chosen for the model, and keeps it for that model only', async () => {
+    const backend = fakeBackend()
+    const { ai } = await mount(backend.transport)
+    await run(() => ai().ask('一'))
+    await run(() => ai().setEffort('low'))
+    await run(() => ai().ask('二'))
+    await run(() => ai().pickModel('deepseek-reasoner'))
+    expect(ai().effort).toBe('')
+    await run(() => ai().ask('三'))
+    expect(backend.chats.map((chat) => chat.effort)).toEqual([undefined, 'low', undefined])
+    await run(() => ai().pickModel('deepseek-chat'))
+    expect(ai().effort).toBe('low')
+  })
+
+  it('asks again without the effort when the model refuses it, and only then', async () => {
+    const backend = fakeBackend()
+    const { ai, status } = await mount(backend.transport)
+    await run(() => ai().setEffort('high'))
+    // The same refusal without the setting is a real error, and the choice stays.
+    backend.replies.push({ error: 'AI_HTTP_400' }, { error: 'AI_HTTP_400' })
+    await run(() => ai().ask('一'))
+    expect(ai().turns[1].status).toBe('error')
+    expect(ai().effort).toBe('high')
+    backend.replies.push({ error: 'AI_HTTP_401' })
+    await run(() => ai().ask('二'))
+    expect(backend.chats).toHaveLength(3)
+    backend.replies.push({ error: 'AI_HTTP_400' }, '答')
+    await run(() => ai().ask('三'))
+    expect(ai().turns.at(-1)).toMatchObject({ status: 'done', text: '答' })
+    expect(backend.chats.slice(3).map((chat) => chat.effort)).toEqual(['high', undefined])
+    expect(ai().effort).toBe('')
+    expect(status).toEqual(['这个模型不能选择思考强度，已改回默认。'])
+  })
+
+  it('does not ask for models without a key or consent', async () => {
+    for (const missing of [{ hasKey: false }, { consented: false }]) {
+      const backend = fakeBackend(missing)
+      const { ai } = await mount(backend.transport)
+      await run(() => ai().setOpen(true))
+      expect(backend.commands('ai_list_models')).toEqual([])
+      unmount()
+    }
+  })
+
   it('reports a failed model list as a readable error and clears it on the next attempt', async () => {
     const backend = fakeBackend()
     const { ai } = await mount(backend.transport)
@@ -337,8 +430,9 @@ describe('AI assistant', () => {
     // Pieces of the answer go to the stream, not to React state, until the answer is complete (T95).
     const streamed = () => ai().stream.get(ai().turns[1].id)
     expect(ai().turns[1]).toMatchObject({ text: '', status: 'streaming' })
-    expect(streamed()).toBe('讲的是')
-    act(() => { backend.delta('another-request', '✗'); backend.delta(requestId, '**读书**。') })
+    // An unfinished line is held back, so nothing is typed out letter by letter.
+    expect(streamed()).toBeUndefined()
+    act(() => { backend.delta('another-request', '✗\n'); backend.delta(requestId, '**读书**。\n还有') })
     expect(streamed()).toBe('讲的是**读书**。')
     expect(ai().turns[1].status).toBe('streaming')
     expect(ai().turns[1].html).toBeUndefined()
@@ -350,10 +444,10 @@ describe('AI assistant', () => {
     await act(async () => { await asking })
     await settle()
     expect(ai().busy).toBe(false)
-    expect(ai().turns[1]).toMatchObject({ role: 'assistant', text: '讲的是**读书**。', status: 'done', html: '<p>讲的是**读书**。</p>' })
+    expect(ai().turns[1]).toMatchObject({ role: 'assistant', text: '讲的是**读书**。\n还有', status: 'done', html: '<p>讲的是**读书**。\n还有</p>' })
     expect(ai().turns[1].note).toBeUndefined()
     expect(ai().turns[1].error).toBeUndefined()
-    expect(rendered).toEqual(['讲的是**读书**。'])
+    expect(rendered).toEqual(['讲的是**读书**。\n还有'])
     expect(new Set(ai().turns.map((turn) => turn.id)).size).toBe(2)
   })
 
@@ -506,7 +600,7 @@ describe('AI assistant', () => {
     await settle()
     expect(backend.chats.length).toBe(MAX_SUMMARY_PARTS + 1)
     expect(ai().turns[1].progress).toBe('正在汇总…')
-    act(() => backend.delta(backend.chats[MAX_SUMMARY_PARTS].requestId, '摘要'))
+    act(() => backend.delta(backend.chats[MAX_SUMMARY_PARTS].requestId, '摘要\n'))
     expect(ai().stream.get(ai().turns[1].id)).toBe('摘要')
     expect(ai().turns[1].status).toBe('streaming')
     expect(ai().turns[1].progress).toBeUndefined()

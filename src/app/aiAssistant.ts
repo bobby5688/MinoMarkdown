@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AiClient, disabledConfig, type AiConfig, type AiProvider, type AiTransport, type NewAiProvider } from '../features/ai/client'
+import { AiClient, AUTO_MODEL, chatModels, disabledConfig, isLoopback, loadEfforts, loadModelLists, MODELS_FRESH_MS, saveEffort, saveModelList, type AiConfig, type AiEffort, type AiProvider, type AiTransport, type NewAiProvider } from '../features/ai/client'
 import { aiErrorText, answerReplacesSelection, askMessages, combinedSummaryMessages, CONTEXT_BUDGET, documentContext, insertableMarkdown, localSuggestions, noteFileName, noteMarkdown, parseSuggestions, partSummaryMessages, presets, selectionActions, selectionMessages, suggestionPrompt, summaryParts, type AiLanguage, type AiPresetId, type AiSelectionAction, type ChatMessage } from '../features/ai/prompts'
 
 export type AiTurn = {
@@ -62,12 +62,19 @@ export function useAiAssistant(input: AiAssistantInput) {
   const [conversations, setConversations] = useState<Map<DocumentKey, AiTurn[]>>(() => new Map())
   const [suggested, setSuggested] = useState<Map<DocumentKey, string[]>>(() => new Map())
   const [busy, setBusy] = useState(false)
-  /** The models a service listed, kept with the provider and address they came from. */
-  const [listed, setListed] = useState<{ source: string; ids: string[] } | null>(null)
-  const [modelsBusy, setModelsBusy] = useState(false)
+  /** The models services listed, by the provider and address they came from. */
+  const [lists, setLists] = useState(loadModelLists)
+  /** The source being asked for its models. */
+  const [modelsAsked, setModelsAsked] = useState<string | null>(null)
   const [modelsFailure, setModelsFailure] = useState<{ source: string; text: string } | null>(null)
   const modelsRequest = useRef(0)
   const modelSource = `${config.provider}|${config.baseUrl}`
+  const modelsBusy = modelsAsked === modelSource
+  const [efforts, setEfforts] = useState(loadEfforts)
+  // A long summary sends several requests from one closure, so what is current is read through a ref.
+  const effortsRef = useRef(efforts)
+  const effortKey = `${modelSource}|${config.model}`
+  const setEffort = (level: AiEffort | '') => { effortsRef.current = saveEffort(effortKey, level); setEfforts(effortsRef.current) }
   const running = useRef<{ requestId: string | null; cancelled: boolean; documentId: DocumentKey } | null>(null)
   const turns = conversations.get(documentId) ?? []
 
@@ -123,6 +130,27 @@ export function useAiAssistant(input: AiAssistantInput) {
     return messages
   }
 
+  /**
+   * Sends one request with the chosen effort. A model that does not take the setting answers 400 or 422; it is
+   * then asked once more without it, and if that works the choice goes back to the default.
+   */
+  async function send(state: { requestId: string | null; cancelled: boolean }, messages: ChatMessage[], onDelta?: (text: string, whole: string) => void): Promise<string> {
+    const once = async (level?: AiEffort) => {
+      const chat = client!.chat(messages, onDelta, level)
+      state.requestId = chat.requestId
+      try { return await chat.done } finally { state.requestId = null }
+    }
+    const level = effortsRef.current[effortKey]
+    try { return await once(level) }
+    catch (error) {
+      if (!level || state.cancelled || !(error instanceof Error && /^AI_HTTP_4(00|22)$/.test(error.message))) throw error
+      const answer = await once()
+      setEffort('')
+      inputRef.current.onStatus('这个模型不能选择思考强度，已改回默认。')
+      return answer
+    }
+  }
+
   /** Runs one exchange: shows the question, streams the answer and renders it when it is complete. */
   async function exchange(shown: string, produce: (step: (messages: ChatMessage[], visible: boolean) => Promise<string>, progress: (text: string) => void) => Promise<{ note?: string }>, selectionAction?: AiSelectionAction) {
     if (!client || busy) return
@@ -137,14 +165,15 @@ export function useAiAssistant(input: AiAssistantInput) {
     let text = ''
     const step = async (messages: ChatMessage[], visible: boolean) => {
       if (state.cancelled) throw new Error('AI_CANCELLED')
-      const chat = client.chat(messages, visible ? (_piece, whole) => {
-        // The first piece replaces the progress line; every piece after it reaches only the answer being written.
-        if (!stream.has(answer.id)) updateTurn(forDocument, answer.id, { progress: undefined })
+      return send(state, messages, visible ? (_piece, whole) => {
         text = whole
-        stream.set(answer.id, whole)
+        // Shown a finished line at a time, never letter by letter; the last line comes with the whole answer.
+        const lines = whole.slice(0, whole.lastIndexOf('\n') + 1).trimEnd()
+        if (!lines || lines === stream.get(answer.id)) return
+        // The first lines replace the progress line; what follows reaches only the answer being written.
+        if (!stream.has(answer.id)) updateTurn(forDocument, answer.id, { progress: undefined })
+        stream.set(answer.id, lines)
       } : undefined)
-      state.requestId = chat.requestId
-      try { return await chat.done } finally { state.requestId = null }
     }
     try {
       const { note } = await produce(step, (progress) => updateTurn(forDocument, answer.id, { progress }))
@@ -260,11 +289,10 @@ export function useAiAssistant(input: AiAssistantInput) {
     const { title, markdown } = inputRef.current.getDocument()
     const { language } = inputRef.current
     setBusy(true)
-    const chat = client.chat(askMessages({ title, context: documentContext(markdown, CONTEXT_BUDGET / 2).text, question: suggestionPrompt(language), language }))
-    const state = { requestId: chat.requestId as string | null, cancelled: false, documentId: forDocument }
+    const state = { requestId: null as string | null, cancelled: false, documentId: forDocument }
     running.current = state
     try {
-      const questions = parseSuggestions(await chat.done)
+      const questions = parseSuggestions(await send(state, askMessages({ title, context: documentContext(markdown, CONTEXT_BUDGET / 2).text, question: suggestionPrompt(language), language })))
       if (questions.length) setSuggested((current) => new Map(current).set(forDocument, questions))
     } catch (error) {
       if (!state.cancelled) inputRef.current.onStatus(aiErrorText(error instanceof Error ? error.message : 'AI_NETWORK'))
@@ -295,19 +323,30 @@ export function useAiAssistant(input: AiAssistantInput) {
     if (!client || modelsBusy) return false
     const source = modelSource
     const request = ++modelsRequest.current
-    setModelsBusy(true)
+    setModelsAsked(source)
     setModelsFailure(null)
     try {
       const ids = await client.listModels()
-      if (request === modelsRequest.current) setListed({ source, ids })
+      if (request === modelsRequest.current) setLists((current) => ({ ...current, ...saveModelList(source, ids) }))
       return true
     } catch (error) {
       if (request === modelsRequest.current) setModelsFailure({ source, text: aiErrorText(error instanceof Error ? error.message : 'AI_NETWORK') })
       return false
     } finally {
-      if (request === modelsRequest.current) setModelsBusy(false)
+      if (request === modelsRequest.current) setModelsAsked(null)
     }
   }
+  /** Asks for the list when a place that shows it opens and what is kept is missing or old. Only the key is sent. */
+  function refreshModels() {
+    const age = Date.now() - (lists[modelSource]?.at ?? 0)
+    if (config.enabled && config.consented && (config.hasKey || isLoopback(config.baseUrl)) && !(age >= 0 && age < MODELS_FRESH_MS)) void fetchModels()
+  }
+  useEffect(() => { if (open) refreshModels() }, [open, modelSource, config.enabled, config.consented, config.hasKey])
+  // A provider added without a model gets the newest one its service lists.
+  useEffect(() => {
+    const first = config.model === AUTO_MODEL && chatModels(config.provider, lists[modelSource]?.ids ?? [])[0]
+    if (first) void saveConfig({ model: first })
+  }, [config.model, modelSource, lists])
   /** Switching AI on always passes through the notice about what is sent and where. */
   const setEnabled = (enabled: boolean) => { openAfterConsent.current = false; if (enabled) setConsentOpen(true); else void saveConfig({ enabled: false }) }
   const confirmConsent = async () => {
@@ -336,7 +375,7 @@ export function useAiAssistant(input: AiAssistantInput) {
 
   // Heading-based questions are only worked out while the empty drawer shows them.
   const suggestions = !open || turns.length > 0 ? [] : suggested.get(documentId) ?? localSuggestions(input.getHeadings(), input.language)
-  return { stream, saveNote, available: transport !== null, config, open, setOpen, toggleOpen, consentOpen, setConsentOpen, confirmConsent, setEnabled, saveConfig, addProvider, removeProvider, setKey, clearKey, pickModel, fetchModels, fetchedModels: listed?.source === modelSource ? listed.ids : null, modelsBusy, modelsError: modelsFailure?.source === modelSource ? modelsFailure.text : null, turns, busy, ask, runPreset, runSelection, stop, clear, forget, insertAnswer, suggestions, refreshSuggestions, canReplace: answerReplacesSelection }
+  return { stream, saveNote, available: transport !== null, config, open, setOpen, toggleOpen, consentOpen, setConsentOpen, confirmConsent, setEnabled, saveConfig, addProvider, removeProvider, setKey, clearKey, pickModel, effort: efforts[effortKey] ?? '', setEffort, fetchModels, refreshModels, fetchedModels: lists[modelSource]?.ids ?? null, modelsBusy, modelsError: modelsFailure?.source === modelSource ? modelsFailure.text : null, turns, busy, ask, runPreset, runSelection, stop, clear, forget, insertAnswer, suggestions, refreshSuggestions, canReplace: answerReplacesSelection }
 }
 
 export type AiAssistant = ReturnType<typeof useAiAssistant>

@@ -1,3 +1,4 @@
+import { isImeKey } from '../ime'
 import { lazy, Suspense, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { ModalBackdrop } from './FocusTrap'
@@ -9,7 +10,7 @@ import { readingStyles, type ReadingStyle } from '../../features/reading/styles'
 const DiagramSettings = lazy(() => import('./DiagramSettings').then((module) => ({ default: module.DiagramSettings })))
 // Phone viewing's page (T142) brings its commands and its text with it.
 const RemoteSettings = lazy(() => import('./RemoteSettings').then((module) => ({ default: module.RemoteSettings })))
-import { chatModels, modelChoices, providerHasKey, providersOf, validModel, validProviderId, type AiApi, type AiProvider } from '../../features/ai/client'
+import { AUTO_MODEL, isLoopback, modelChoices, providerHasKey, providersOf, validModel, validProviderId, type AiApi, type AiProvider } from '../../features/ai/client'
 import { aiPresets, apiLabels, baseUrlHints, freeProviderId } from '../../features/ai/presets'
 import { codeColorIds, codeColorLabels, codePalette, noCustomCodeColors, syntaxRoleLabels, withCustomColor, type CodeColors, type CustomCodeColors } from '../../features/reading/codeColors'
 import type { SyntaxRole } from '../../core/markdown/syntaxRoleNames'
@@ -119,10 +120,6 @@ function CustomCodeColorsEditor({ style, custom, onChange, t }: { style: Reading
   </div>
 }
 
-function isLoopback(baseUrl: string): boolean {
-  try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseUrl).hostname) } catch { return false }
-}
-
 /** One provider's key: whether it is stored, and a field to save or remove it. The key itself is never read back. */
 function KeyRow({ workspace: w, provider, name }: { workspace: SettingsHost; provider: AiProvider; name: string }) {
   const { ai, t } = w
@@ -131,7 +128,7 @@ function KeyRow({ workspace: w, provider, name }: { workspace: SettingsHost; pro
   const label = t(name)
   const save = () => { const value = key.trim(); if (value) void ai.setKey(value, provider).then((done) => { if (done) setKey('') }) }
   return <div className="settings-row"><span>{label}{provider === ai.config.provider && <em className="settings-badge">{t('当前使用')}</em>}<small className="settings-key-status" data-saved={saved}>{saved ? t('已保存') : t('未设置')}</small></span>
-    <span className="settings-key"><input type="password" value={key} autoComplete="off" spellCheck={false} placeholder={saved ? '••••••••' : 'sk-…'} aria-label={`${label} ${t('API 密钥')}`} onChange={(event) => setKey(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); save() } }} />
+    <span className="settings-key"><input type="password" value={key} autoComplete="off" spellCheck={false} placeholder={saved ? '••••••••' : 'sk-…'} aria-label={`${label} ${t('API 密钥')}`} onChange={(event) => setKey(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !isImeKey(event)) { event.preventDefault(); save() } }} />
       <button type="button" disabled={!key.trim()} onClick={save}>{t('保存')}</button>
       <button type="button" disabled={!saved} onClick={() => void ai.clearKey(provider)}>{t('删除')}</button></span></div>
 }
@@ -149,13 +146,13 @@ function AddProvider({ workspace: w, onDone }: { workspace: SettingsHost; onDone
   const [name, setName] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
   const [api, setApi] = useState<AiApi>('openai')
-  const [model, setModel] = useState('')
+  const [model, setModel] = useState(AUTO_MODEL)
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   const choose = (value: string) => {
     setPreset(value)
     const picked = aiPresets.find((item) => item.id === value)
-    if (!picked) { setId(freeProviderId('my-api', taken)); setName(''); setBaseUrl(''); setApi('openai'); setModel(''); return }
+    if (!picked) { setId(freeProviderId('my-api', taken)); setName(''); setBaseUrl(''); setApi('openai'); setModel(AUTO_MODEL); return }
     setId(freeProviderId(picked.id, taken)); setName(picked.name); setBaseUrl(picked.baseUrl); setApi(picked.api); setModel(picked.model)
   }
   const problem = !validProviderId(id.trim()) ? t('标识只能用小写字母、数字和连字符，以字母开头') : taken.includes(id.trim()) ? t('这个标识已经有了') : !name.trim() ? t('请填写名称') : !/^https?:\/\//i.test(baseUrl.trim()) ? t('接口地址须以 https:// 开头；本机地址可用 http://') : !validModel(model.trim()) ? t('请填写模型名称') : null
@@ -174,7 +171,7 @@ function AddProvider({ workspace: w, onDone }: { workspace: SettingsHost; onDone
     <label className="settings-row"><span>{t('标识')}<small>{t('小写字母、数字和连字符；密钥按它存入钥匙串，添加后不能改')}</small></span><input type="text" value={id} spellCheck={false} onChange={(event) => setId(event.target.value)} /></label>
     <Row title={t('接口协议')} note={t('多数服务是 OpenAI 兼容；Claude 和少数网关用 Anthropic')}><Segmented t={t} value={api} onChange={setApi} options={apiLabels} /></Row>
     <label className="settings-row"><span>{t('接口地址')}<small>{t('须以 https:// 开头；本机地址可用 http://')}</small></span><input type="url" value={baseUrl} spellCheck={false} placeholder={baseUrlHints[api]} onChange={(event) => setBaseUrl(event.target.value)} /></label>
-    <label className="settings-row"><span>{t('模型')}<small>{t('先填一个能用的；添加后可以获取模型列表再选')}</small></span><input type="text" value={model} spellCheck={false} onChange={(event) => setModel(event.target.value)} /></label>
+    <label className="settings-row"><span>{t('模型')}<small>{t('填 auto-select 会在取到列表后自动选最新的')}</small></span><input type="text" value={model} spellCheck={false} onChange={(event) => setModel(event.target.value)} /></label>
     <label className="settings-row"><span>{t('API 密钥')}<small>{t('可以稍后再填；本机服务不需要')}</small></span><input type="password" value={key} autoComplete="off" spellCheck={false} placeholder="sk-…" onChange={(event) => setKey(event.target.value)} /></label>
     <div className="settings-actions">{problem && <span className="settings-add-problem">{problem}</span>}<button type="button" onClick={onDone}>{t('取消')}</button><button type="button" className="primary" disabled={problem !== null || busy} onClick={() => void add()}>{t('添加服务商')}</button></div>
   </div>
@@ -190,20 +187,19 @@ function AiSettings({ workspace: w }: { workspace: SettingsHost }) {
   const [synced, setSynced] = useState(`${config.provider}|${config.baseUrl}|${config.model}`)
   // Another window or a provider switch changed the saved values: show those.
   if (synced !== `${config.provider}|${config.baseUrl}|${config.model}`) { setSynced(`${config.provider}|${config.baseUrl}|${config.model}`); setBaseUrl(config.baseUrl); setModel(config.model) }
+  useEffect(() => ai.refreshModels(), [config.provider, config.baseUrl, config.enabled, config.consented, config.hasKey])
   if (!ai.available) return <p className="settings-note">{t('AI 功能只在桌面应用中可用。')}</p>
   const changed = baseUrl.trim() !== config.baseUrl || model.trim() !== config.model
   const save = () => void ai.saveConfig({ baseUrl: baseUrl.trim(), model: model.trim() })
-  const suggested = modelChoices(config.provider)
+  const { ids, listed } = modelChoices(config.provider, ai.fetchedModels)
   const providers = providersOf(config)
   const current = providers.find((provider) => provider.id === config.provider)
   // The fixed services have one address and one protocol each; everything else is the user's to set.
   const fixed = config.provider === 'deepseek' || config.provider === 'openai' || config.provider === 'anthropic'
   const api: AiApi = config.api ?? 'openai'
-  const listed = ai.fetchedModels && chatModels(ai.fetchedModels)
-  const fetched = (listed ?? []).filter((id) => !suggested.includes(id))
   // Fetching is a network request, so it needs what a question needs: AI switched on and a key (a local service needs none).
   const blocked = !config.enabled || !config.consented ? t('开启 AI 功能后才能获取') : !config.hasKey && !isLoopback(config.baseUrl) ? t('请先保存当前服务商的密钥') : null
-  const modelsStatus = blocked ?? (ai.modelsBusy ? t('正在获取…') : ai.modelsError ? translateStatus(ai.modelsError, settings.language) : listed ? `${t('已获取模型：')}${listed.length}` : t('向当前服务商查询可用的模型，只发送密钥，不发送文档'))
+  const modelsStatus = blocked ?? (ai.modelsBusy ? t('正在获取…') : ai.modelsError ? translateStatus(ai.modelsError, settings.language) : listed ? `${t('已获取模型：')}${ids.length}` : t('向当前服务商查询可用的模型，只发送密钥，不发送文档'))
   return <>
     {/* Changing where requests go asks for consent again; until it is given, the switch reads off. */}
     <ToggleRow title={t('开启 AI 功能')} note={config.enabled && !config.consented ? t('服务地址变了，需要重新确认：点开关再次同意后才会发出请求。') : t('默认关闭。关闭时 Mino 不发出任何网络请求。')} checked={config.enabled && config.consented} onChange={(checked) => ai.setEnabled(checked)} />
@@ -216,11 +212,10 @@ function AiSettings({ workspace: w }: { workspace: SettingsHost }) {
     <label className="settings-row"><span>{t('接口地址')}<small>{t('须以 https:// 开头；本机地址可用 http://')}</small></span><input type="url" value={baseUrl} spellCheck={false} disabled={fixed} placeholder={baseUrlHints[api]} onChange={(event) => setBaseUrl(event.target.value)} /></label>
     <div className="settings-row"><span>{t('模型')}<small>{t('从列表选择，或输入任意模型名后按回车')}</small></span>
       <span className="settings-key settings-model">
-        <input type="text" value={model} spellCheck={false} aria-label={t('模型')} onChange={(event) => setModel(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && model.trim()) { event.preventDefault(); save() } }} />
-        <select aria-label={t('选择模型')} value={suggested.includes(config.model) || fetched.includes(config.model) ? config.model : ''} onChange={(event) => { if (event.target.value) void ai.pickModel(event.target.value) }}>
+        <input type="text" value={model} spellCheck={false} aria-label={t('模型')} onChange={(event) => setModel(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !isImeKey(event) && model.trim()) { event.preventDefault(); save() } }} />
+        <select aria-label={t('选择模型')} value={ids.includes(config.model) ? config.model : ''} onChange={(event) => { if (event.target.value) void ai.pickModel(event.target.value) }}>
           <option value="">{t('选择模型…')}</option>
-          {suggested.length > 0 && <optgroup label={t('常用模型')}>{suggested.map((id) => <option key={id} value={id}>{id}</option>)}</optgroup>}
-          {fetched.length > 0 && <optgroup label={t('服务商提供的模型')}>{fetched.map((id) => <option key={id} value={id}>{id}</option>)}</optgroup>}
+          {ids.length > 0 && <optgroup label={t(listed ? '服务商提供的模型' : '常用模型')}>{ids.map((id) => <option key={id} value={id}>{id}</option>)}</optgroup>}
         </select>
       </span></div>
     <div className="settings-model-tools"><span role={ai.modelsError && !blocked ? 'alert' : 'status'} data-error={Boolean(ai.modelsError) && !blocked && !ai.modelsBusy}>{modelsStatus}</span><button type="button" disabled={blocked !== null || ai.modelsBusy} title={blocked ?? undefined} onClick={() => void ai.fetchModels()}>{t('获取模型列表')}</button></div>

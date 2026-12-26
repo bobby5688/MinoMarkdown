@@ -1,3 +1,4 @@
+import { isImeKey } from '../ime'
 import { memo, useRef, useState } from 'react'
 import type { DocumentWorkspace } from '../useDocumentWorkspace'
 import { pick } from '../stable'
@@ -112,7 +113,7 @@ const FileSidebarView = memo(function FileSidebarView(w: Pick<DocumentWorkspace,
             <div className="workspace-search" role="search"><input type="search" aria-label={t('搜索文件夹')} placeholder={t('搜索文件夹')} value={searchQuery}
               onChange={(event) => { setSearchQuery(event.target.value); if (!(event.nativeEvent as InputEvent).isComposing) runWorkspaceSearch(event.target.value) }}
               onCompositionEnd={(event) => runWorkspaceSearch(event.currentTarget.value)}
-              onKeyDown={(event) => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { setSearchQuery(''); runWorkspaceSearch('') } }} /></div>
+              onKeyDown={(event) => { if (event.key === 'Escape' && !isImeKey(event)) { setSearchQuery(''); runWorkspaceSearch('') } }} /></div>
             {searchQuery.trim()
               ? <div className="search-results" aria-label={t('搜索结果')}>
                 {searchState.searching && <p className="tree-note" role="status">{t('正在搜索…')}</p>}
@@ -140,8 +141,8 @@ const FileSidebarView = memo(function FileSidebarView(w: Pick<DocumentWorkspace,
               <div className="menu-separator" />
               <button type="button" onClick={() => void closeWorkspace()}><X aria-hidden="true" />{t(workspaces.length > 1 ? '关闭全部文件夹' : '关闭文件夹')}</button>
             </div></details></div>
-            {newEntryType && <div className="tree-form"><label>{t(newEntryType === 'file' ? '文件名' : '目录名')}<input value={newEntryName} onChange={(event) => setNewEntryName(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') void createEntry(); if (event.key === 'Escape') setNewEntryType(null) }} /></label><button type="button" onClick={() => void createEntry()}>{t('创建')}</button><button type="button" onClick={() => setNewEntryType(null)}>{t('取消')}</button></div>}
-            {renaming && <div className="tree-form"><label>{t('新名称')}<input value={renameName} onChange={(event) => setRenameName(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') void renameEntry(); if (event.key === 'Escape') setRenaming(false) }} /></label><button type="button" onClick={() => void renameEntry()}>{t('确定')}</button><button type="button" onClick={() => setRenaming(false)}>{t('取消')}</button></div>}
+            {newEntryType && <div className="tree-form"><label>{t(newEntryType === 'file' ? '文件名' : '目录名')}<input value={newEntryName} onChange={(event) => setNewEntryName(event.target.value)} onKeyDown={(event) => { if (isImeKey(event)) return; if (event.key === 'Enter') void createEntry(); if (event.key === 'Escape') setNewEntryType(null) }} /></label><button type="button" onClick={() => void createEntry()}>{t('创建')}</button><button type="button" onClick={() => setNewEntryType(null)}>{t('取消')}</button></div>}
+            {renaming && <div className="tree-form"><label>{t('新名称')}<input value={renameName} onChange={(event) => setRenameName(event.target.value)} onKeyDown={(event) => { if (isImeKey(event)) return; if (event.key === 'Enter') void renameEntry(); if (event.key === 'Escape') setRenaming(false) }} /></label><button type="button" onClick={() => void renameEntry()}>{t('确定')}</button><button type="button" onClick={() => setRenaming(false)}>{t('取消')}</button></div>}
           </>}
     </aside>}
   </>

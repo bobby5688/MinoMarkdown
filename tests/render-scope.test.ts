@@ -53,12 +53,13 @@ describe('render scope (T95)', { timeout: APP_TEST_TIMEOUT }, () => {
     await act(async () => { button(app, '要点').click() })
     await app.until(() => backend.requestId !== '', 'the question to be sent')
     const before = Object.fromEntries(marks.map((name) => [name, count(name)]))
+    // An answer is shown by whole lines, so each piece here is one.
     let text = ''
     for (let piece = 0; piece < 20; piece++) {
-      text += `第 ${piece} 段。`
-      await act(async () => { for (const handler of backend.handlers) handler({ requestId: backend.requestId, kind: 'delta', text: `第 ${piece} 段。` }) })
+      text += `第 ${piece} 段。\n`
+      await act(async () => { for (const handler of backend.handlers) handler({ requestId: backend.requestId, kind: 'delta', text: `第 ${piece} 段。\n` }) })
     }
-    expect(app.container.querySelector('.ai-answer .ai-text')?.textContent).toBe(text)
+    expect(app.container.querySelector('.ai-answer .ai-text')?.textContent).toBe(text.trimEnd())
     // The first piece clears the progress line through state, once; none of the others reaches the rest of the app.
     for (const name of ['document-sidebar', 'outline-panel', 'document-tabbar', 'app-status']) expect(count(name) - before[name], name).toBe(0)
     expect(count('ai-drawer') - before['ai-drawer']).toBeLessThanOrEqual(1)

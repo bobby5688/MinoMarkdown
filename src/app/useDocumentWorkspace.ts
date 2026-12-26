@@ -121,7 +121,7 @@ export type SettingsTab = 'appearance' | 'code' | 'diagrams' | 'typography' | 'r
  * `useSettingsWindow` when they fill the settings window (T113).
  */
 export type SettingsHost = Pick<DocumentWorkspace, 'loadSystemFonts' | 'pickStyle' | 'settings' | 'settingsOpen' | 'settingsTab' | 'setSettingsOpen' | 'setSettingsTab' | 'style' | 'defaultApp' | 'systemFonts' | 't' | 'updateSettings'> & {
-  ai: Pick<DocumentWorkspace['ai'], 'addProvider' | 'available' | 'clearKey' | 'config' | 'fetchModels' | 'fetchedModels' | 'modelsBusy' | 'modelsError' | 'pickModel' | 'removeProvider' | 'saveConfig' | 'setEnabled' | 'setKey'>
+  ai: Pick<DocumentWorkspace['ai'], 'addProvider' | 'available' | 'clearKey' | 'config' | 'fetchModels' | 'fetchedModels' | 'modelsBusy' | 'modelsError' | 'pickModel' | 'refreshModels' | 'removeProvider' | 'saveConfig' | 'setEnabled' | 'setKey'>
 }
 export type FloatingPanel = 'appearance' | null
 type TabItem = { key: string; document: DocumentState; session: DocumentSession }

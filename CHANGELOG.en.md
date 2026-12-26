@@ -8,14 +8,22 @@ What changed in Mino for the people who use it, by version. Versions follow [Sem
 
 ### Added
 
+- **More AI providers**: Add Provider now knows Gemini, Grok, Mistral, Doubao, MiniMax, StepFun, Baidu Qianfan and SiliconFlow; only the key is needed. Where a service has no lasting model alias, the newest model is chosen once its list is fetched.
+- **AI thinking effort**: the model button in the question box opens a small panel with a slider for low, medium or high, and the model’s name there changes the model or the provider; the choice is remembered for each model and can go back to the default; low answers simple questions sooner. A model without the setting is asked again with its default.
 - **Open images directly**: PNG, JPG, GIF, WebP, BMP, SVG, ICO, TIFF, HEIC and AVIF files are now listed in the sidebar and open from the Open panel and from Finder’s Open With. An image takes a tab; pinch to zoom, drag to pan, and double-click to switch between fitting the window and actual size. Dropping an image on a Markdown document being edited still inserts it.
 - **Export from the command line**: `mino export notes.md --to pdf` (or `html`) exports without opening a window, as the same page the window exports; `--style` changes the style for that export. The command is `Contents/Resources/bin/mino` in the app.
 - **Phone Viewing** (off by default): share folders and turn it on in Settings › Phone Viewing, and an Android phone on the same Wi‑Fi reads them with the new app Mino Reader after entering the password set on the Mac; folders open in Mino are shared automatically (this can be turned off). A folder is a full tree; while reading, the bars slide away, with progress and the previous and next file, diagrams and images open full screen to zoom, and Offline Documents deletes copies one at a time, several at once, or all. Pages look as on the Mac (styles, layouts, alerts, contents, code colors, Mermaid, math, images, text and source files, PDFs); the "Aa" panel changes style, size, line spacing, alignment and day/night on the phone alone. The phone remembers where you left each file, keeps offline copies of what you read, offers a refresh when the Mac's file changes, and searches a shared folder.
 - Connecting needs the password (the Mac keeps a salted hash, and ten wrong tries lock it for ten minutes), with nothing to do on the Mac; the connection is encrypted, and the phone records the Mac's certificate on first connection and trusts only it from then on; paths outside a shared folder, symbolic links and hidden files are refused; a removed phone can no longer connect. An option keeps the Mac from idle sleep during Phone Viewing, and the status bar shows when a phone is reading.
 - Files and folders can be deleted from the phone: they go to the Mac's Trash, and the phone's copies go too. Let Phones Delete Files in Settings › Phone Viewing turns this off. Shared folders are saved to the phone in the background, so the tree can be browsed offline.
 
+### Changed
+
+- **AI model lists update themselves**: opening the AI panel or the AI settings asks the provider which models it offers (only the key is sent; the list is kept for 6 hours), newest first, so a new model no longer needs a new version of Mino. The built-in names are used only until a list has been fetched.
+- AI answers appear a whole line at a time instead of letter by letter.
+
 ### Fixed
 
+- With a Chinese input method, the Return that takes a candidate no longer sends an unfinished question; the find, rename, new file, link and settings fields are fixed too.
 - A font an export cannot read is no longer embedded as a web page (Tauri answers an unknown path with the entry page).
 
 ## 1.1.0 — 2026-11-21

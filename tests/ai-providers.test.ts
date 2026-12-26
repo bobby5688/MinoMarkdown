@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { disabledConfig, modelChoices, providerHasKey, providerIds, providersOf, validModel, validProviderId, type AiConfig } from '../src/features/ai/client'
+import { AUTO_MODEL, disabledConfig, modelChoices, providerHasKey, providerIds, providersOf, validModel, validProviderId, type AiConfig } from '../src/features/ai/client'
 import { aiPresets, apiLabels, baseUrlHints, freeProviderId } from '../src/features/ai/presets'
 import { aiErrorText } from '../src/features/ai/prompts'
 
@@ -16,7 +16,7 @@ describe('providers of the user’s own', () => {
     expect(providerHasKey(config, 'my-gateway')).toBe(true)
     expect(providerHasKey(config, 'claude')).toBe(false)
     // A provider without suggestions of its own offers what the service listed.
-    expect(modelChoices('my-gateway', ['m-1', 'bad id'])).toEqual(['m-1'])
+    expect(modelChoices('my-gateway', ['m-1', 'bad id'])).toEqual({ ids: ['m-1'], listed: true })
   })
 
   it('accepts the ids ai.rs accepts', () => {
@@ -24,6 +24,7 @@ describe('providers of the user’s own', () => {
     for (const id of ['openai', 'custom', 'deepseek', 'anthropic', 'My-Gateway', '9lives', 'a--b', '-a', 'a-', '', 'has space', 'a'.repeat(33)]) expect(validProviderId(id), id).toBe(false)
     // The same reserved names and the same two protocols as the Rust side.
     const rust = readFileSync('src-tauri/src/ai.rs', 'utf8')
+    expect(rust).toContain(`const AUTO_MODEL: &str = "${AUTO_MODEL}";`)
     expect(rust).toContain(`const BUILT_IN: [&str; ${providerIds.length}] = [${providerIds.map((id) => `"${id}"`).join(', ')}];`)
     expect(rust).toContain(`matches!(api, ${apiLabels.map(([api]) => `"${api}"`).join(' | ')})`)
   })
@@ -53,6 +54,6 @@ describe('providers of the user’s own', () => {
   })
 
   it('has a message for each new error code', () => {
-    for (const code of ['AI_PROVIDER_EXISTS', 'AI_TOO_MANY_PROVIDERS', 'AI_INVALID_KEY']) expect(aiErrorText(code)).not.toBe(aiErrorText('AI_SOMETHING_UNKNOWN'))
+    for (const code of ['AI_PROVIDER_EXISTS', 'AI_TOO_MANY_PROVIDERS', 'AI_INVALID_KEY', 'AI_NO_MODEL']) expect(aiErrorText(code)).not.toBe(aiErrorText('AI_SOMETHING_UNKNOWN'))
   })
 })
