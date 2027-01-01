@@ -128,9 +128,14 @@ Mino Reader for Android also needs the Android SDK, an NDK, Java 17 and `rustup 
 You need Windows 10/11 (x64), Node.js ≥ 22, Rust with the MSVC toolchain, the "Desktop development with C++" workload of the Visual Studio 2022 Build Tools, and the WebView2 runtime (part of Windows 11). In PowerShell:
 
 ```powershell
+.\install.bat                                       # build, install for this user, launch Mino and clean build output
 powershell -ExecutionPolicy Bypass -File build.ps1   # makes src-tauri\target\release\bundle\nsis\Mino_<version>_x64-setup.exe
 npm run tauri -- dev                                 # development
 ```
+
+You can also double-click `install.bat` at the repository root. It builds a fresh installer, asks the installed Mino to close and waits up to 120 seconds while you handle unsaved documents. It uses `%LOCALAPPDATA%\Mino` or the existing installation directory, updates even the same version, and checks the installed executable's SHA-256 before launching it.
+
+Cleanup removes the desktop `dist`, `src-tauri\target` (including the installer and Rust build cache), generated schemas and Vite caches. It keeps npm dependencies. Use `.\install.bat --keep-build` to retain the installer and caches or `.\install.bat --dry-run` to preview the steps.
 
 The installer is not signed, so SmartScreen may warn about an unknown publisher. What differs from macOS:
 

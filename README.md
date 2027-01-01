@@ -126,9 +126,14 @@ Android 版“Mino 阅读”另需 Android SDK、NDK、Java 17 和 `rustup targe
 需要 Windows 10/11（x64）、Node.js ≥ 22、Rust（MSVC 工具链）、Visual Studio 2022 生成工具的“使用 C++ 的桌面开发”，以及 WebView2 运行时（Windows 11 自带）。在 PowerShell 里运行：
 
 ```powershell
+.\install.bat                                       # 构建、安装到当前用户目录、打开 Mino 并清理构建产物
 powershell -ExecutionPolicy Bypass -File build.ps1   # 产物：src-tauri\target\release\bundle\nsis\Mino_<版本>_x64-setup.exe
 npm run tauri -- dev                                 # 开发调试
 ```
+
+也可以双击仓库根目录的 `install.bat`。脚本先构建新包，再请求已安装的 Mino 正常退出，最多等 120 秒。请在应用中处理未保存的文档。默认安装到 `%LOCALAPPDATA%\Mino`，更新时沿用原安装目录，同版本也会更新。安装后核对主程序的 SHA-256，匹配后打开 Mino。
+
+默认清理桌面端的 `dist`、`src-tauri\target`（含安装包和 Rust 编译缓存）、生成的 schemas 和 Vite 缓存，保留 npm 依赖。要保留安装包和缓存，运行 `.\install.bat --keep-build`。只查看计划可用 `.\install.bat --dry-run`。
 
 安装包没有签名，SmartScreen 可能提示未知发布者。与 macOS 版的差别：
 
