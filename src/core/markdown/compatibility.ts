@@ -7,16 +7,8 @@ import remarkStringify from 'remark-stringify'
 import { unified } from 'unified'
 import { remarkDemoteCurrency } from './math'
 import { frontMatterLength } from './frontMatter'
-
-// T30: parsing costs seconds per MiB and ProseMirror keeps one DOM node tree for the whole document.
-export const VISUAL_SIZE_LIMIT_BYTES = 2 * 1024 * 1024
-
-/** True when `text` encoded as UTF-8 exceeds the visual editing limit. */
-export function exceedsVisualLimit(text: string): boolean {
-  if (text.length > VISUAL_SIZE_LIMIT_BYTES) return true
-  if (text.length * 3 <= VISUAL_SIZE_LIMIT_BYTES) return false
-  return new TextEncoder().encode(text).length > VISUAL_SIZE_LIMIT_BYTES
-}
+import { VISUAL_SIZE_LIMIT_BYTES } from './format'
+export { describeIssues, exceedsVisualLimit, VISUAL_SIZE_LIMIT_BYTES } from './format'
 
 const processor = unified().use(remarkParse).use(remarkGfm, GFM_OPTIONS).use(remarkMath).use(remarkDemoteCurrency).use(remarkStringify)
 const parseTree = (markdown: string) => processor.runSync(processor.parse(markdown), markdown) as Root
@@ -183,30 +175,6 @@ function collectFragments(tree: Root): string[] {
 /** Raw HTML and footnote identifiers in document order. */
 export function protectedFragments(markdown: string): string[] {
   return collectFragments(parseTree(markdown))
-}
-
-const issueText: Record<CompatibilityIssue['code'], string> = {
-  INVALID_UTF8: '文件不是有效的 UTF-8',
-  MIXED_NEWLINES: '同时包含多种换行符',
-  UNCLOSED_FRONT_MATTER: '文件头缺少结束标记',
-  VISUAL_SIZE_LIMIT: `超过 ${VISUAL_SIZE_LIMIT_BYTES / 1024 / 1024} MiB 可视化上限`,
-  UNSUPPORTED_NODE: '包含暂不支持的语法',
-  UNKNOWN_EXTENSION: '包含扩展指令或无法原样保留的公式写法',
-  PARSE_FAILED: '无法解析',
-  SERIALIZE_FAILED: '可视化保存可能改变内容',
-  SEMANTIC_CHANGE: '可视化保存可能改变内容',
-  ROUNDTRIP_RISK: '可视化编辑无法原样保留部分内容',
-  FRONT_MATTER_CHANGE: '文件头发生变化',
-  BOM_CHANGE: '编码标记发生变化',
-  NEWLINE_CHANGE: '换行符发生变化',
-  FINAL_NEWLINE_CHANGE: '文件末尾换行发生变化',
-}
-
-/** Readable reasons for source protection, with the first few locations. */
-export function describeIssues(analysis: Pick<DocumentAnalysis, 'issues'>): string {
-  const parts = analysis.issues.map((issue) => `${issue.line ? `第 ${issue.line} 行` : ''}${issueText[issue.code]}`)
-  const unique = [...new Set(parts)]
-  return unique.slice(0, 3).join('、') + (unique.length > 3 ? ` 等 ${unique.length} 处` : '')
 }
 
 export function analyzeMarkdown(bytes: Uint8Array): DocumentAnalysis {

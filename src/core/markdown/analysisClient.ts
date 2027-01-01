@@ -1,13 +1,10 @@
-import { prepareMarkdown, type PreparedMarkdown } from './codec'
+import type { PreparedMarkdown } from './codec'
 import type { AnalysisRequest } from './analysis.worker'
 import type { ExportPageOptions, RenderedExport, ResolvedImage } from '../../features/export/renderHtml'
 import { countWords, WORD_COUNT_SYNC_LIMIT_CHARS } from '../../features/document/wordCount'
-import { hydrateMarkdown, type HydratedMarkdown } from '../../features/document/hydrate'
-// These three are part of the app shell already, so importing them lazily would split nothing off.
-import { imageUrlsIn, rewriteImageUrls } from '../../features/export/snapshot'
+import type { HydratedMarkdown } from '../../features/document/hydrate'
 import type { HtmlImageFile } from './htmlImagePaths'
 import { renderTextHtml } from '../../features/text/textDocument'
-import { mermaidSources } from './diagrams'
 
 type Pending = { resolve: (value: never) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 
@@ -97,21 +94,24 @@ async function workerOr<T>(job: () => Promise<T>, fallback: () => Promise<T>): P
 
 /** Off-thread for anything large enough to be felt; the main thread remains the fallback. */
 export async function prepareMarkdownAsync(source: string): Promise<PreparedMarkdown> {
-  if (source.length <= SYNC_LIMIT_CHARS) return prepareMarkdown(source)
-  return workerOr(() => run<PreparedMarkdown>('prepare', source), async () => prepareMarkdown(source))
+  const local = async () => (await import('./codec')).prepareMarkdown(source)
+  if (source.length <= SYNC_LIMIT_CHARS) return local()
+  return workerOr(() => run<PreparedMarkdown>('prepare', source), local)
 }
 
 /** `prepareMarkdownAsync` plus the rewriting of local image references, which costs a parse of its own (T92). */
 export async function hydrateMarkdownAsync(source: string, assetKey: string): Promise<HydratedMarkdown> {
-  if (source.length <= SYNC_LIMIT_CHARS) return hydrateMarkdown(source, assetKey)
-  return workerOr(() => run<HydratedMarkdown>('hydrate', source, assetKey), async () => hydrateMarkdown(source, assetKey))
+  const local = async () => (await import('../../features/document/hydrate')).hydrateMarkdown(source, assetKey)
+  if (source.length <= SYNC_LIMIT_CHARS) return local()
+  return workerOr(() => run<HydratedMarkdown>('hydrate', source, assetKey), local)
 }
 
 /** `rewriteImageUrls` off the main thread. An unsafe reference still throws `INVALID_ASSET`. */
 export async function rewriteImageUrlsAsync(markdown: string, replacements: ReadonlyMap<string, string>): Promise<string> {
   if (replacements.size === 0) return markdown
-  if (markdown.length <= SYNC_LIMIT_CHARS) return rewriteImageUrls(markdown, replacements)
-  return workerOr(() => run<string>('rewrite-images', markdown, undefined, { replacements: new Map(replacements) }), async () => rewriteImageUrls(markdown, replacements))
+  const local = async () => (await import('../../features/export/snapshot')).rewriteImageUrls(markdown, replacements)
+  if (markdown.length <= SYNC_LIMIT_CHARS) return local()
+  return workerOr(() => run<string>('rewrite-images', markdown, undefined, { replacements: new Map(replacements) }), local)
 }
 
 export function renderPreviewAsync(source: string, assetKey?: string, captions = true): Promise<string> {
@@ -148,7 +148,7 @@ export async function imageUrlsInAsync(markdown: string): Promise<string[]> {
   if (!markdown.includes('![')) return []
   return workerOr(
     () => run<string[]>('image-urls', markdown),
-    async () => imageUrlsIn(markdown),
+    async () => (await import('../../features/export/snapshot')).imageUrlsIn(markdown),
   )
 }
 
@@ -164,7 +164,7 @@ export async function htmlImageFilesInAsync(markdown: string): Promise<HtmlImage
 export function mermaidSourcesAsync(markdown: string): Promise<string[]> {
   return workerOr(
     () => run<string[]>('mermaid-sources', markdown),
-    async () => mermaidSources(markdown),
+    async () => (await import('./diagrams')).mermaidSources(markdown),
   )
 }
 
