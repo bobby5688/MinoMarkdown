@@ -1,6 +1,7 @@
+import { insertableMarkdown } from '../src/features/ai/insertableMarkdown'
 import { describe, expect, it } from 'vitest'
 import {
-  aiErrorText, answerReplacesSelection, askMessages, combinedSummaryMessages, CONTEXT_BUDGET, documentContext, HISTORY_TURNS, insertableMarkdown, localSuggestions, MAX_SUMMARY_PARTS, parseSuggestions, partSummaryMessages, presets, selectionActions, selectionMessages,
+  aiErrorText, answerReplacesSelection, askMessages, combinedSummaryMessages, CONTEXT_BUDGET, documentContext, HISTORY_TURNS, localSuggestions, MAX_SUMMARY_PARTS, parseSuggestions, partSummaryMessages, presets, selectionActions, selectionMessages,
   suggestionPrompt, summaryParts, SURROUNDING_BUDGET, type ChatMessage,
 } from '../src/features/ai/prompts'
 

@@ -3,5 +3,5 @@
   "identifier": "main",
   "description": "The document windows and the settings window have no filesystem or network plugin permissions.",
   "windows": ["main", "workspace-*", "settings"],
-  "permissions": ["core:default", "core:window:allow-set-size", "core:app:allow-exit", "core:window:allow-start-dragging", "core:window:allow-set-theme", "core:window:allow-set-background-color"]
+  "permissions": ["core:default", "core:window:allow-set-title", "core:window:allow-set-size", "core:app:allow-exit", "core:window:allow-start-dragging", "core:window:allow-set-theme", "core:window:allow-set-background-color"]
 }

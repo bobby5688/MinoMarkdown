@@ -3,19 +3,21 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { LogicalSize } from '@tauri-apps/api/dpi'
-import { compareMarkdown, describeIssues, exceedsVisualLimit, protectedFragments } from '../core/markdown/compatibility'
+import { composeVisualMarkdown, describeIssues, emptyMarkdown, exceedsVisualLimit } from '../core/markdown/format'
 import { opensForQuickReading, previewHead, quickReadAnalysis } from '../features/document/largeDocument'
 import { countWordsAsync, htmlImageFilesInAsync, hydrateMarkdownAsync, imageUrlsInAsync, prepareMarkdownAsync, rewriteImageUrlsAsync, renderCodePreviewAsync, renderPreviewAsync, renderTextPreviewAsync } from '../core/markdown/analysisClient'
 import { delimiterOf, extensionOf, isTextKind, kindOfName, titleOf, type DocumentKind } from '../features/document/kinds'
 import { textHead, textOutline } from '../features/text/textDocument'
 import type { PdfBridge, PdfHandle, PdfPosition } from '../features/pdf/PdfView'
+import { appearanceFor, type Volume } from '../features/reading/shelf'
 import { blockPosition, restoreBlockPosition } from '../features/text/readingPosition'
-import { composeVisualMarkdown, prepareMarkdown, type PreparedMarkdown } from '../core/markdown/codec'
+import type { PreparedMarkdown } from '../core/markdown/codec'
 import type { EditorAdapter as EditorInstance, PendingAsset, ToolbarState } from '../features/editor/EditorAdapter'
 import { EditorPool } from '../features/editor/editorPool'
 import { isExternalHref, safeLinkHref } from '../features/editor/linkSafety'
 import { documentImageUrl, isAssetUrl, relativeFromAssetUrl } from '../features/editor/assetUrl'
 import type { ImageHandle } from '../features/image/ImageView'
+import { commandHeld, isWindows } from '../core/platform'
 import { beginSave, clearExternalConflict, createSession, discardChanges, editSession, externalConflict, isDirty, saveCanceled, saveFailed, saveSucceeded, withGeneration, type DocumentSession } from '../features/document/session'
 import { mayLeaveDocument, type UnsavedAction } from '../features/document/lifecycle'
 import { createDraftScheduler, type DraftScheduler } from '../features/document/draftScheduler'
@@ -23,7 +25,7 @@ import { autosaveDecision } from '../features/document/autosave'
 import { lineDiff, type DiffLine } from '../features/document/lineDiff'
 import { defaultFindOptions, findInText, replacementFor, type FindMatch, type FindOptions } from '../features/editor/findText'
 import { outlineFromSource, type OutlineItem } from '../features/outline/outline'
-import { localAssetPath, snapshotResources } from '../features/export/snapshot'
+import { localAssetPath } from '../core/markdown/htmlFragments'
 import { backupFailure, translate, translateStatus, translateWith, type Language } from './i18n'
 import { activeStyle, defaultReadingSettings, documentTypography, layoutScript, lineHeights, opensInReadingMode, pickedStyle, toggledDayNight, type ReadingSettings } from './readingSettings'
 import { dominantScript } from '../features/reading/script'
@@ -105,7 +107,7 @@ type DraftSummary = { draftId: string; name: string; targetPath: string | null; 
 type DraftContent = DraftSummary & { markdown: string; assets: StagedAsset[]; assetCount: number }
 type WorkspaceRoot = { token: string; name: string }
 export type WorkspaceEntry = { token: string; name: string; directory: boolean }
-type ChildrenPage = { entries: WorkspaceEntry[]; nextOffset: number | null }
+type ChildrenPage = { listingId: number; entries: WorkspaceEntry[]; nextOffset: number | null }
 export type SearchHit = { token: string; name: string; path: string; line: number; snippet: string; occurrence: number; /** The open folder the hit is in; shown when several are open. */ root?: string }
 type SearchResults = { hits: SearchHit[]; truncated: boolean; skipped: number }
 const SEARCH_HIT_LIMIT = 500
@@ -133,7 +135,7 @@ type ContextTarget =
   | { area: 'tab'; tabKey: string }
   | { area: 'entry'; entry: WorkspaceEntry & { parentToken: string } }
   | { area: 'root'; token: string }
-type TreeState = { entries: WorkspaceEntry[]; nextOffset: number | null; expanded: boolean; loading: boolean; error: string | null }
+type TreeState = { listingId?: number; request?: symbol; entries: WorkspaceEntry[]; nextOffset: number | null; expanded: boolean; loading: boolean; error: string | null }
 let nextDocumentId = 1
 /** The thin bar above the document shows how far the reader has scrolled; it is drawn without React. */
 function updateReadingProgress(scroller: HTMLElement) {
@@ -162,7 +164,7 @@ const previewTree: Record<string, TreeState> = {
 /** The name of a document that has no file yet, in the language of the interface. */
 function untitledName(language: string): string { return language === 'en-US' ? 'Untitled' : '未命名' }
 
-function makeDocument(markdown: string, name = '未命名', sampleId?: string, prepared = prepareMarkdown(markdown)): DocumentState {
+function makeDocument(markdown: string, name: string, prepared: PreparedMarkdown, sampleId?: string): DocumentState {
   return { id: nextDocumentId++, draftId: crypto.randomUUID(), name, kind: 'markdown', token: '', assetKey: '', revision: '', markdown: prepared.editorMarkdown, originalMarkdown: markdown, imageUrls: new Map(), recoveredAssets: new Map(), pendingFiles: new Map(), retiredTokens: [], sampleId, prepared, sourceText: markdown, mode: prepared.analysis.mode }
 }
 
@@ -271,7 +273,24 @@ export function useDocumentWorkspace() {
   const previewPdf = useRef<Uint8Array | null>(null)
   const previewImage = useRef('')
   const imageView = useRef<ImageHandle | null>(null)
-  const [document, setDocument] = useState<DocumentState>(() => uiPreview ? { ...(new URLSearchParams(window.location.search).get('ui-quick') === '1' ? quickDocument(previewSampleSource(new URLSearchParams(window.location.search).get('ui-sample')), '产品笔记.md') : makeDocument(previewSampleSource(new URLSearchParams(window.location.search).get('ui-sample')), '产品笔记.md')), entryToken: 'preview-file', reading: new URLSearchParams(window.location.search).get('ui-reading') === '1' } : makeDocument(''))
+  const [document, setDocument] = useState<DocumentState>(() => {
+    if (!uiPreview) return makeDocument('', '未命名', emptyMarkdown())
+    const params = new URLSearchParams(window.location.search)
+    const source = previewSampleSource(params.get('ui-sample'))
+    const preview = quickDocument(source, '产品笔记.md')
+    return { ...preview, deferredVisual: params.get('ui-quick') === '1', entryToken: 'preview-file', reading: params.get('ui-reading') === '1' }
+  })
+  useEffect(() => {
+    if (!uiPreview) return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('ui-quick') === '1' || params.has('ui-file')) return
+    const source = previewSampleSource(params.get('ui-sample'))
+    let canceled = false
+    void prepareMarkdownAsync(source).then((prepared) => {
+      if (!canceled && documentRef.current.id === document.id) setDocument({ ...makeDocument(source, '产品笔记.md', prepared), entryToken: 'preview-file', reading: params.get('ui-reading') === '1' })
+    })
+    return () => { canceled = true }
+  }, [])
   const documentRef = useRef(document)
   documentRef.current = document
   // `?ui-preview=editor&ui-file=novel-utf8.txt` (development only) shows a format sample as an opened file would be.
@@ -408,6 +427,10 @@ export function useDocumentWorkspace() {
   settingsRef.current = settings
   const persistedSettings = useRef(settings)
   const dirty = isDirty(session)
+  useEffect(() => {
+    if (!desktop || !isWindows) return
+    void getCurrentWindow().setTitle(`${dirty ? '*' : ''}${document.name} - Mino`).catch(() => undefined)
+  }, [desktop, document.name, dirty])
   const activeConflict = diskConflict?.documentId === document.id
   const reading = Boolean(document.reading)
   const plain = document.kind !== 'markdown'
@@ -480,6 +503,7 @@ export function useDocumentWorkspace() {
   }
 
   function goToOutlineItem(item: OutlineItem) {
+    reader.current.interrupt?.()
     if (documentRef.current.mode === 'visual') { adapter.current?.revealHeading(item.target); return }
     if (documentRef.current.kind === 'pdf') { pdfView.current?.goToPage(item.target); return }
     if (previewRoot.current) { previewRoot.current.querySelectorAll('h1, h2, h3, h4, h5, h6')[item.target]?.scrollIntoView({ block: 'start' }); return }
@@ -565,6 +589,13 @@ export function useDocumentWorkspace() {
 
   const scrollPositions = useRef(new Map<number, number>())
   /** Where a text or source file was left the last time it was read (T83), by document id, until it is applied. */
+  const reader = useRef<import('../features/reading/progress').ReaderBridge>({})
+  const readingPlaces = useRef(new Map<number, import('../features/reading/anchors').Place>())
+  const [shelfOpen, setShelfOpen] = useState(false)
+  const [volume, setVolume] = useState<{ doc: number; book: Volume } | null>(null)
+  const [notesOpen, setNotesOpen] = useState(false)
+  const notesHost = useRef<HTMLDivElement>(null)
+  const [readerReady, setReaderReady] = useState<number | null>(null)
   const savedPositions = useRef(new Map<number, number>())
 
   /** The element that scrolls the active document: the editor root, or the preview of a protected document. */
@@ -591,24 +622,32 @@ export function useDocumentWorkspace() {
   const carriedScroll = useRef<{ id: number; fraction: number } | null>(null)
   /** Puts the active document back where it was read last in this session, and redraws the progress bar. */
   function restoreScroll() {
+    const requested = documentRef.current.id
     requestAnimationFrame(() => {
+      if (documentRef.current.id !== requested) return
       const scroller = documentScroller()
       if (!scroller) return
       const id = documentRef.current.id
+      // Restoring a full-page offset into the short preview would clamp it and overwrite the session.
+      if (documentRef.current.kind === 'markdown' && previewPartialRef.current) return
       const carried = carriedScroll.current?.id === id ? carriedScroll.current.fraction : null
       carriedScroll.current = null
       const session = scrollPositions.current.get(id)
       const saved = savedPositions.current.get(id)
       // A text file returns to where it was left in an earlier run, once its whole page is there (T83).
+      const resumeParagraph = carried === null && documentRef.current.reading && readingPlaces.current.has(id)
       if (carried === null && session === undefined && saved !== undefined && !previewPartialRef.current && scroller === previewRoot.current) {
         if (restoreBlockPosition(scroller, saved)) savedPositions.current.delete(id)
-      } else scroller.scrollTop = carried !== null ? carried * (scroller.scrollHeight - scroller.clientHeight) : session ?? 0
+      } else if (!resumeParagraph) {
+        scroller.scrollTop = carried !== null ? carried * (scroller.scrollHeight - scroller.clientHeight) : session ?? 0
+      }
       updateReadingProgress(scroller)
+      if (documentRef.current.kind === 'markdown' && !previewPartialRef.current) setReaderReady(id)
     })
   }
 
   useEffect(() => { adapter.current?.setReadonly(reading) }, [reading, document.id, toolbar.ready])
-  useEffect(() => { if (previewHtml !== null) restoreScroll() }, [previewHtml])
+  useEffect(() => { if (previewHtml !== null) restoreScroll() }, [document.id, previewHtml, previewPartial])
   // T77: a quickly opened large document is analyzed and loaded into the editor once the user leaves reading mode.
   useEffect(() => { if (document.deferredVisual && document.kind === 'markdown' && !document.reading && !busy) void switchToVisualRef.current().catch(() => { if (documentRef.current.deferredVisual) setDocument({ ...documentRef.current, deferredVisual: false }); setStatus('无法准备编辑器，文档保持源码模式') }) }, [document.id, document.deferredVisual, document.reading, busy])
 
@@ -618,7 +657,11 @@ export function useDocumentWorkspace() {
     const onScroll = (event: Event) => {
       const target = event.target
       if (!(target instanceof HTMLElement) || target !== documentScroller()) return
-      scrollPositions.current.set(documentRef.current.id, target.scrollTop)
+      if (!reader.current.paused && !reader.current.comparing) {
+        const id = documentRef.current.id
+        scrollPositions.current.set(id, target.scrollTop)
+        if (!reader.current.page || previewPartialRef.current) readingPlaces.current.delete(id)
+      }
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => updateReadingProgress(target))
       schedulePositionSave()
@@ -779,7 +822,7 @@ export function useDocumentWorkspace() {
   // Phone viewing (T142): whether it is on and whether a phone is reading, for the status bar.
   const [remoteState, setRemoteState] = useState('off')
   useEffect(() => {
-    if (!desktop) return
+    if (!desktop || isWindows) return
     void invoke<string>('remote_indicator').then(setRemoteState, () => undefined)
     return untilCleanup(listen<string>('remote-state', (event) => setRemoteState(event.payload)))
   }, [desktop])
@@ -795,7 +838,7 @@ export function useDocumentWorkspace() {
     }
   }
   useEffect(() => {
-    if (!desktop) return
+    if (!desktop || isWindows) return
     return untilCleanup(listen<{ documents: string[]; entries: string[] }>('remote-trashed', (event) => void trashedRef.current(event.payload)))
   }, [desktop])
 
@@ -803,7 +846,7 @@ export function useDocumentWorkspace() {
   function removeTab(key: string, index: number) {
     const remaining = tabsRef.current.filter((tab) => tab.key !== key)
     if (remaining.length) { updateTabs(remaining); activateTab(remaining[Math.min(index, remaining.length - 1)]); return }
-    const empty = makeDocument('', untitledName(settingsRef.current.language))
+    const empty = makeDocument('', untitledName(settingsRef.current.language), emptyMarkdown())
     initialDocumentId.current = empty.id
     const replacement = { key: crypto.randomUUID(), document: empty, session: createSession(empty.id) }
     updateTabs([replacement])
@@ -815,6 +858,7 @@ export function useDocumentWorkspace() {
     editorPool.current?.drop(closed.id)
     verifiedEditors.current.delete(closed.id)
     scrollPositions.current.delete(closed.id)
+    readingPlaces.current.delete(closed.id)
     savedPositions.current.delete(closed.id)
     autosaveStopped.current.delete(closed.id)
     draftUploads.current.delete(closed.draftId)
@@ -907,7 +951,7 @@ export function useDocumentWorkspace() {
     void invoke<DetachedTransfer | null>('take_window_transfer').then(async (transfer) => {
       if (!transfer) return
       const kind = transfer.kind ?? 'markdown'
-      const next = kind === 'markdown' ? makeDocument(transfer.originalMarkdown, transfer.name, undefined, await prepareMarkdownAsync(transfer.originalMarkdown)) : { ...plainDocument(transfer.originalMarkdown, transfer.name, kind), encoding: transfer.encoding, size: transfer.size }
+      const next = kind === 'markdown' ? makeDocument(transfer.originalMarkdown, transfer.name, await prepareMarkdownAsync(transfer.originalMarkdown)) : { ...plainDocument(transfer.originalMarkdown, transfer.name, kind), encoding: transfer.encoding, size: transfer.size }
       const replacements = new Map<string, string>()
       for (const asset of transfer.assets) {
         const bytes = await readStaged(asset.staged)
@@ -958,7 +1002,7 @@ export function useDocumentWorkspace() {
        * as they are; leaving the tab while it was still being created must not skip the check. */
       const fellBack = () => {
         if (disposed || verifiedEditors.current.has(document.id)) return false
-        if (sessionRef.current.revision !== revisionAtStart || fragmentsSurvived(instance)) { verifiedEditors.current.add(document.id); return false }
+        if (sessionRef.current.revision !== revisionAtStart || instance.fragmentsSurvived(documentRef.current.prepared.analysis.fragments ?? [])) { verifiedEditors.current.add(document.id); return false }
         // The editor would change raw HTML or footnotes, so this document stays source-only.
         const current = documentRef.current
         const issues = [...current.prepared.analysis.issues, { code: 'ROUNDTRIP_RISK' as const, detail: 'Visual editor changed protected fragments' }]
@@ -992,17 +1036,10 @@ export function useDocumentWorkspace() {
     }
   }, [document.id])
 
-  // Synchronous on purpose: it must finish before the user can type into an editor that would rewrite these fragments.
-  function fragmentsSurvived(instance: EditorInstance): boolean {
-    const expected = documentRef.current.prepared.analysis.fragments ?? []
-    if (expected.length === 0) return true
-    try { return JSON.stringify(protectedFragments(instance.getMarkdown())) === JSON.stringify(expected) }
-    catch { return false }
-  }
-
   useEffect(() => () => { editorPool.current?.destroyAll(); editorPool.current = null }, [])
 
-  const style = activeStyle(settings, systemDark)
+  const displayed = appearanceFor(settings, reading && volume?.doc === document.id ? volume.book.appearance : null)
+  const style = activeStyle(displayed, systemDark)
   useEffect(() => {
     const root = window.document.documentElement
     root.dataset.theme = style.id
@@ -1026,9 +1063,9 @@ export function useDocumentWorkspace() {
   }, [desktop, style.id])
 
   // There is no system title bar (titleBarStyle Overlay): the traffic lights sit on the app's top row, which leaves
-  // room for them. In full screen macOS hides them, and the room goes away.
+  // room for them. In full screen macOS hides them, and the room goes away. Windows keeps its own title bar.
   useEffect(() => {
-    if (!desktop) return
+    if (!desktop || isWindows) return
     const root = window.document.documentElement
     const current = getCurrentWindow()
     let alive = true
@@ -1043,7 +1080,7 @@ export function useDocumentWorkspace() {
   // Western layout follows the text the document had when it was opened or last saved, so typing never reflows the page.
   const docScript = useMemo(() => dominantScript(document.sourceText), [document.id, document.revision])
   const latinLayout = layoutScript(settings, docScript) === 'latin'
-  const typography = documentTypography(settings, style, docScript)
+  const typography = documentTypography(displayed, style, docScript)
   const typographyKey = JSON.stringify(typography)
   useEffect(() => {
     writeTypography(typography, style)
@@ -1245,7 +1282,7 @@ export function useDocumentWorkspace() {
       const recovered = await invoke<DraftContent>('read_draft', { draftId, includeAssets: true })
       // A draft of a text or source file comes back as one; its name says what it was.
       const recoveredKind = kindOfName(recovered.name)
-      const next = recoveredKind === 'text' || recoveredKind === 'code' ? plainDocument(recovered.markdown, recovered.name, recoveredKind) : makeDocument(recovered.markdown, recovered.name, undefined, await prepareMarkdownAsync(recovered.markdown))
+      const next = recoveredKind === 'text' || recoveredKind === 'code' ? plainDocument(recovered.markdown, recovered.name, recoveredKind) : makeDocument(recovered.markdown, recovered.name, await prepareMarkdownAsync(recovered.markdown))
       next.draftId = draftId
       const sourceAssets = new Map<string, { bytes: Uint8Array<ArrayBuffer>; mime: string }>()
       const replacements = new Map<string, string>()
@@ -1470,6 +1507,7 @@ export function useDocumentWorkspace() {
 
   async function releaseCandidate(token: string | null): Promise<void> {
     if (!desktop || !token) return
+    await reader.current.flush?.()
     try { await invoke('release_document', { token }) }
     catch (error) { setStatus(`未使用文件访问清理失败：${errorText(error)}`) }
   }
@@ -1592,7 +1630,7 @@ export function useDocumentWorkspace() {
 
   async function newDocument() {
     if (busyRef.current) { noteBusy(); return }
-    openTab(makeDocument('', untitledName(settings.language)))
+    openTab(makeDocument('', untitledName(settings.language), emptyMarkdown()))
   }
 
   async function openDocument() {
@@ -1620,12 +1658,25 @@ export function useDocumentWorkspace() {
   }
 
   async function loadChildren(token: string, offset = 0): Promise<void> {
-    setTree((current) => ({ ...current, [token]: { entries: current[token]?.entries ?? [], nextOffset: null, expanded: true, loading: true, error: null } }))
+    const request = Symbol()
+    const listingId = offset ? tree[token]?.listingId : undefined
+    setTree((current) => ({ ...current, [token]: {
+      request, listingId, entries: current[token]?.entries ?? [], nextOffset: offset || null,
+      expanded: true, loading: true, error: null,
+    } }))
     try {
-      const page = await invoke<ChildrenPage>('list_children', { directoryToken: token, offset })
-      setTree((current) => ({ ...current, [token]: { entries: [...(offset ? current[token]?.entries ?? [] : []), ...page.entries], nextOffset: page.nextOffset, expanded: true, loading: false, error: null } }))
+      const page = await invoke<ChildrenPage>('list_children', { directoryToken: token, offset, listingId })
+      setTree((current) => {
+        const previous = current[token]
+        if (previous?.request !== request) return current
+        // A refresh, directory change or cache eviction starts a new listing at its first page.
+        const entries = page.listingId === listingId ? [...previous.entries, ...page.entries] : page.entries
+        return { ...current, [token]: { ...page, entries, expanded: previous.expanded, loading: false, error: null } }
+      })
     } catch (error) {
-      setTree((current) => ({ ...current, [token]: { entries: current[token]?.entries ?? [], nextOffset: current[token]?.nextOffset ?? null, expanded: true, loading: false, error: errorText(error) } }))
+      setTree((current) => current[token]?.request !== request ? current : {
+        ...current, [token]: { ...current[token], loading: false, error: errorText(error) },
+      })
     }
   }
 
@@ -1923,6 +1974,11 @@ export function useDocumentWorkspace() {
 
   /** Export HTML, Export PDF, or Print through the system panel (T106): all three render the same page. */
   async function exportPage(mode: 'html' | 'print' | 'pdf') {
+    // Reject before freezing the document or staging any of its images.
+    if (isWindows && mode !== 'html') {
+      setNotice({ kind: 'error', message: errorText('UNSUPPORTED_PLATFORM') })
+      return
+    }
     if (busyRef.current) { noteBusy(); return }
     if (!isTextKind(document.kind)) { setStatus(errorText('READ_ONLY')); return }
     if ((document.mode === 'visual' && !adapter.current) || toolbar.composing) return
@@ -1947,7 +2003,8 @@ export function useDocumentWorkspace() {
         setStatus(printed ? `已交给打印${omitted}` : '已取消打印')
       }
     } catch (error) {
-      setStatus(errorText(error))
+      // A notice and not the status line, which reading mode does not show.
+      setNotice({ kind: 'error', message: errorText(error) })
     } finally {
       if (snapshotId) await invoke('release_snapshot', { snapshotId }).catch(() => undefined)
       releaseBusy()
@@ -1967,6 +2024,7 @@ export function useDocumentWorkspace() {
     let pageImages: { url: string; relative: string }[] = []
     if (!textOnly) {
       const held: PendingAsset[] = document.mode === 'visual' ? await instance!.pendingAssets() : Array.from(document.recoveredAssets, ([url, asset]) => ({ url, ...asset }))
+      const { snapshotResources } = await import('../features/export/snapshot')
       ;({ assets, diskAssets } = snapshotResources(await imageUrlsInAsync(markdown), new Map(held.map((asset) => [asset.url, asset])), Boolean(document.token)))
       if (forPage && document.token) {
         const { pageImageFiles } = await import('../features/export/pageImages')
@@ -2089,7 +2147,7 @@ export function useDocumentWorkspace() {
         if (chosen) await activateWorkspace(chosen)
         return
       }
-      const opened = await invoke<OpenResult | null>('choose_recent_file', { id })
+      const opened = await invoke<OpenResult | null>(kind === 'book' ? 'open_book' : 'choose_recent_file', { id })
       if (!opened) return
       candidateToken = opened.token
       while (busyRef.current) await new Promise((resolve) => window.setTimeout(resolve, 100))
@@ -2098,6 +2156,7 @@ export function useDocumentWorkspace() {
       setStatus(`正在打开 ${opened.name}…`)
       await showOpened(opened)
       candidateToken = null
+      return true
     } catch (error) { await releaseCandidate(candidateToken); setStatus(errorText(error)) }
     finally { if (took) releaseBusy() }
   }
@@ -2313,6 +2372,7 @@ export function useDocumentWorkspace() {
     const editable = !current.reading && current.kind !== 'pdf' && (view === 'visual' ? !visualReadonly : view === 'source')
     showContextMenu({ area: 'body', tabKey: activeTabKeyRef.current, view, link, text }, bodyMenu({
       view, kind: current.kind, editable, selection: text.trim().length > 0, link, saved: Boolean(current.token),
+      annotate: !!current.reading && !!reader.current.mark && !inCode && !dirty,
       ai: ai.config.enabled && !inCode, folders: workspacesRef.current.length > 0,
     }))
   }
@@ -2408,6 +2468,11 @@ export function useDocumentWorkspace() {
     const entry = target.area === 'entry' ? target.entry : null
     const directory = target.area === 'root' ? target.token : entry?.directory ? entry.token : null
     try {
+      if (id.startsWith('mark-')) {
+        if (body && tabKey === activeTabKeyRef.current && !isDirty(sessionRef.current)
+          && body.text === reader.current.selected?.()) reader.current.mark?.(id.slice(5))
+        return
+      }
       if (id.startsWith('ai-') && id !== 'ai-ask') {
         if (!ai.config.consented) { ai.toggleOpen(); return }
         ai.setOpen(true)
@@ -2547,6 +2612,8 @@ export function useDocumentWorkspace() {
       }
       await draftWriteChain.current.catch(() => undefined)
       for (const { draftId } of discarded) if (draftId) await discardDraft(draftId).catch(() => undefined)
+      await reader.current.flush?.()
+      await reader.current.saveTime?.()
       await invoke('close_workspace_window')
       closed = true
     } finally {
@@ -2582,13 +2649,15 @@ export function useDocumentWorkspace() {
     const sample = samples.find((item) => item.id === sampleId) ?? samples[0]
     try { await finishLeave() }
     catch (error) { setStatus(errorText(error)); return }
-    setDocument(makeDocument(await loadSample(sample.id), sample.label, sample.id))
+    const source = await loadSample(sample.id)
+    setDocument(makeDocument(source, sample.label, await prepareMarkdownAsync(source), sample.id))
   }
 
-  function checkRoundTrip() {
+  async function checkRoundTrip() {
     if (!adapter.current || document.mode === 'source-protected') return
     const original = new TextEncoder().encode(document.originalMarkdown)
     const candidate = new TextEncoder().encode(composeVisualMarkdown(document.prepared.analysis, adapter.current.getPersistableMarkdown()))
+    const { compareMarkdown } = await import('../core/markdown/compatibility')
     const issues = compareMarkdown(original, candidate)
     setStatus(issues.length === 0 ? '语义往返通过' : `发现 ${issues.map((issue) => issue.code).join('、')}`)
   }
@@ -2633,15 +2702,22 @@ export function useDocumentWorkspace() {
     setTablePicker({ x: rect.left, y: rect.bottom })
   }
 
+  /** The address of the link that was clicked, which the webview itself then no longer follows. */
+  function takeLink(event: MouseEvent<HTMLElement>): string | null {
+    const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null
+    if (anchor) event.preventDefault()
+    return anchor && anchor.getAttribute('href')
+  }
+
+  function followLink(event: MouseEvent<HTMLElement>, href: string) {
+    if (commandHeld(event) || !isExternalHref(href)) linkOpenRef.current(href)
+  }
+
   function onPreviewClick(event: MouseEvent<HTMLDivElement>) {
-    const target = event.target
-    if (!(target instanceof Element)) return
-    const anchor = target.closest<HTMLAnchorElement>('a[href]')
-    if (!anchor) return
-    event.preventDefault()
-    const href = anchor.getAttribute('href') ?? ''
+    const href = takeLink(event)
+    if (href === null) return
     if (!href.startsWith('#')) {
-      if (event.metaKey || !isExternalHref(href)) linkOpenRef.current(href)
+      followLink(event, href)
       return
     }
     let id: string
@@ -2656,15 +2732,9 @@ export function useDocumentWorkspace() {
    * and a jump to `#…` has no target there, so it does nothing.
    */
   function onAnswerClick(event: MouseEvent<HTMLElement>) {
-    const target = event.target
-    if (!(target instanceof Element)) return
-    const anchor = target.closest<HTMLAnchorElement>('a[href]')
-    if (!anchor) return
-    event.preventDefault()
-    if (event.type !== 'click') return
-    const href = anchor.getAttribute('href') ?? ''
-    if (href.startsWith('#')) return
-    if (event.metaKey || !isExternalHref(href)) linkOpenRef.current(href)
+    const href = takeLink(event)
+    if (href === null || event.type !== 'click' || href.startsWith('#')) return
+    followLink(event, href)
   }
 
   async function switchToVisual() {
@@ -2725,6 +2795,10 @@ export function useDocumentWorkspace() {
   const aiTransport = useMemo<AiTransport | null>(() => uiPreview ? previewAiTransport() : desktop ? tauriAiTransport() : null, [desktop])
   function aiSelection() {
     const current = documentRef.current
+    if (current.kind === 'markdown' && current.reading) {
+      const selection = reader.current.selected?.()
+      if (selection) return { selection, before: '', after: '' }
+    }
     if (current.mode === 'visual') return adapter.current?.selectionContext() ?? null
     if (current.kind === 'pdf') {
       // The words selected on a PDF page; the text around them is not known, so the selection goes alone.
@@ -2789,6 +2863,12 @@ export function useDocumentWorkspace() {
   const ai = useAiAssistant({
     transport: aiTransport,
     documentId: document.draftId,
+    getReadingSource: () => {
+      const current = documentRef.current
+      const page = reader.current.page
+      if (!current.reading || current.kind !== 'markdown' || !page || isDirty(sessionRef.current)) return
+      return { revision: current.revision, page }
+    },
     language: settings.language,
     getDocument: () => {
       const current = documentRef.current
@@ -2819,7 +2899,7 @@ export function useDocumentWorkspace() {
   // An image document is loaded by the webview itself, through the asset scheme and the grant's key (T155).
   const imageSrc = document.kind !== 'image' ? null : document.assetKey ? documentImageUrl(document.assetKey, document.revision) : previewImage.current || null
   const registerImage = (handle: ImageHandle | null) => { imageView.current = handle }
-  return useStableFunctions({ imageSrc, registerImage, remoteState, openSettings, openBodyMenu, openTabMenu, openEntryMenu, openRootMenu, documentRename, setDocumentRename, confirmDocumentRename, updateSettings, activeEntryToken: document.entryToken, findCapped, queueFind, plain, isPdf, tableView, setTableView, pdfBridge, pdfPages: pdfPages?.id === document.id ? pdfPages.pages : null, selectedDirectory, previewPartial, ai, panel, setPanel, defaultApp, systemFonts, loadSystemFonts, pickStyle, toggleDayNight, latinLayout, style, sourceDark, reading, setReading, lightbox, setLightbox, openImageFromClick, findOptions, findRegexBlocked, setFindOptions, scheduleDerivedRefresh, wordCounts, openSearchHit, runWorkspaceSearch, searchQuery, searchState, setSearchQuery, goToOutlineItem, outlineItems, notice, setNotice, activeConflict, showDiskDiff, useDiskVersion, saveConflictCopyAs, refreshDrafts, diskDiff, setDiskDiff, findOpen, findQuery, setFindQuery, replaceText, setReplaceText, findCount, runFind, findStep, replaceOne, replaceEvery, closeFind, tablePicker, setTablePicker, activeTabKey, adapter, applyLink, busy, checkRoundTrip, chooseWorkspace, closeTabs, closeWorkspace, createEntry, desktop, detachTab, discardDraft, document, draftPreview, drafts, draftsOpen, editorHost, exportPage, exportSnapshotMD, flushSourceText, imageAltOpen, imageAltText, imageInput, imageInputAction, linkHref, linkOpen, loadChildren, newDocument, newEntryName, newEntryType, onPreviewClick, onAnswerClick, openDocument, openPath, openTablePickerFromToolbar, openWorkspaceEntry, persistenceLabel, previewDraft, previewHtml, previewPending, previewRoot, recoverDraft, renameEntry, moveEntry, renameName, renaming, reorderTabs, saveDocument, selectSample, selectedEntry, session, sessionRef, setDraftsOpen, setImageAltOpen, setImageAltText, setLinkHref, setLinkOpen, setNewEntryName, setNewEntryType, setRenameName, setRenaming, setSelectedDirectory, setSelectedEntry, setSettingsOpen, setSettingsTab, setSourceView, setStatus, settings, settingsOpen, settingsTab, sidebarOpen, sourceEditor, sourceView: sourceShown, status, switchTab, switchToSource, switchToVisual, t, tabDragRef, tabs, toggleDirectory, toolbar, trashEntry, tree, updateSession, workspaces }, STABLE_EXCEPT)
+  return useStableFunctions({ imageSrc, registerImage, volume, setVolume, shelfOpen, setShelfOpen, openRecent, notesHost, notesOpen, setNotesOpen, writeClipboard, reader, readingPlaces, readerReady, documentScroller, hasSessionScroll: () => scrollPositions.current.has(document.id), dirty, remoteState, openSettings, openBodyMenu, openTabMenu, openEntryMenu, openRootMenu, documentRename, setDocumentRename, confirmDocumentRename, updateSettings, activeEntryToken: document.entryToken, findCapped, queueFind, plain, isPdf, tableView, setTableView, pdfBridge, pdfPages: pdfPages?.id === document.id ? pdfPages.pages : null, selectedDirectory, previewPartial, ai, panel, setPanel, defaultApp, systemFonts, loadSystemFonts, pickStyle, toggleDayNight, latinLayout, style, sourceDark, reading, setReading, lightbox, setLightbox, openImageFromClick, findOptions, findRegexBlocked, setFindOptions, scheduleDerivedRefresh, wordCounts, openSearchHit, runWorkspaceSearch, searchQuery, searchState, setSearchQuery, goToOutlineItem, outlineItems, notice, setNotice, activeConflict, showDiskDiff, useDiskVersion, saveConflictCopyAs, refreshDrafts, diskDiff, setDiskDiff, findOpen, findQuery, setFindQuery, replaceText, setReplaceText, findCount, runFind, findStep, replaceOne, replaceEvery, closeFind, tablePicker, setTablePicker, activeTabKey, adapter, applyLink, busy, checkRoundTrip, chooseWorkspace, closeTabs, closeWorkspace, createEntry, desktop, detachTab, discardDraft, document, draftPreview, drafts, draftsOpen, editorHost, exportPage, exportSnapshotMD, flushSourceText, imageAltOpen, imageAltText, imageInput, imageInputAction, linkHref, linkOpen, loadChildren, newDocument, newEntryName, newEntryType, onPreviewClick, onAnswerClick, openDocument, openPath, openTablePickerFromToolbar, openWorkspaceEntry, persistenceLabel, previewDraft, previewHtml, previewPending, previewRoot, recoverDraft, renameEntry, moveEntry, renameName, renaming, reorderTabs, saveDocument, selectSample, selectedEntry, session, sessionRef, setDraftsOpen, setImageAltOpen, setImageAltText, setLinkHref, setLinkOpen, setNewEntryName, setNewEntryType, setRenameName, setRenaming, setSelectedDirectory, setSelectedEntry, setSettingsOpen, setSettingsTab, setSourceView, setStatus, settings, settingsOpen, settingsTab, sidebarOpen, sourceEditor, sourceView: sourceShown, status, switchTab, switchToSource, switchToVisual, t, tabDragRef, tabs, toggleDirectory, toolbar, trashEntry, tree, updateSession, workspaces }, STABLE_EXCEPT)
 }
 
 export type DocumentWorkspace = ReturnType<typeof useDocumentWorkspace>

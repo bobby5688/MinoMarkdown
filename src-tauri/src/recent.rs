@@ -196,12 +196,11 @@ mod tests {
         assert_eq!((active, missing), (None, 1));
         fs::remove_dir_all(dir).unwrap();
     }
-    #[cfg(unix)]
     #[test]
     fn session_plan_rejects_links() {
         let dir = crate::fs::test_dir("session-link");
         fs::write(dir.join("real.md"), b"x").unwrap();
-        std::os::unix::fs::symlink(dir.join("real.md"), dir.join("link.md")).unwrap();
+        crate::fs::test_link(dir.join("real.md"), dir.join("link.md")).unwrap();
         let (plan, _, missing) = session_plan(SessionRecord { schema_version: 1, paths: vec![dir.join("link.md").to_string_lossy().into_owned()], active: None }, &HashSet::new());
         assert!(plan.is_empty());
         assert_eq!(missing, 1);
@@ -233,12 +232,11 @@ mod tests {
         assert_eq!(entries[1].path, first.to_str().unwrap());
         fs::remove_dir_all(dir).unwrap();
     }
-    #[cfg(unix)]
     #[test]
     fn linked_recent_record_is_ignored() {
         let dir = crate::fs::test_dir("recent-link");
         fs::write(dir.join("outside.json"), br#"{"schemaVersion":1,"entries":[{"path":"/tmp/secret.md","kind":"file","lastOpened":1}]}"#).unwrap();
-        std::os::unix::fs::symlink(dir.join("outside.json"), dir.join("recent.json")).unwrap();
+        crate::fs::test_link(dir.join("outside.json"), dir.join("recent.json")).unwrap();
         assert!(load(&dir.join("recent.json")).entries.is_empty());
         fs::remove_dir_all(dir).unwrap();
     }

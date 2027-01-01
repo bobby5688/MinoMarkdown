@@ -1,4 +1,6 @@
-use std::{fs::{self, OpenOptions}, io::Read, path::Path};
+use std::{fs, io::Read, path::Path};
+#[cfg(target_os = "macos")]
+use std::fs::OpenOptions;
 #[cfg(not(target_os = "macos"))]
 use std::fs::File;
 
@@ -91,8 +93,8 @@ mod tests {
         assert_eq!(read_no_follow(&file, 4).unwrap(), b"abcd");
         assert_eq!(read_no_follow(&file, 3), Err("FILE_TOO_LARGE".into()));
         fs::remove_file(&file).unwrap();
-        #[cfg(unix)] {
-            std::os::unix::fs::symlink(root.join("outside.json"), &file).unwrap();
+        {
+            crate::fs::test_link(root.join("outside.json"), &file).unwrap();
             assert_eq!(read_no_follow(&file, 4), Err("OUT_OF_SCOPE".into()));
         }
         fs::remove_dir_all(root).unwrap();
@@ -110,11 +112,11 @@ mod tests {
         fs::write(outside.join("settings.json"), b"outside").unwrap();
         assert_eq!(read_canonical_parent(&data.join("settings.json"), 64).unwrap(), b"safe");
         fs::rename(&data, root.join("moved")).unwrap();
-        std::os::unix::fs::symlink(&outside, &data).unwrap();
+        crate::fs::test_link(&outside, &data).unwrap();
         assert_eq!(read_canonical_parent(&data.join("settings.json"), 64), Err("OUT_OF_SCOPE".into()));
         fs::remove_file(&data).unwrap();
         fs::create_dir(&data).unwrap();
-        std::os::unix::fs::symlink(outside.join("settings.json"), data.join("settings.json")).unwrap();
+        crate::fs::test_link(outside.join("settings.json"), data.join("settings.json")).unwrap();
         assert_eq!(read_canonical_parent(&data.join("settings.json"), 64), Err("OUT_OF_SCOPE".into()));
         fs::remove_dir_all(root).unwrap();
     }

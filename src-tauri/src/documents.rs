@@ -31,8 +31,9 @@ impl FileStamp {
     fn of(meta: &fs::Metadata) -> Self {
         #[cfg(unix)]
         let inode = std::os::unix::fs::MetadataExt::ino(meta);
-        #[cfg(not(unix))]
-        let inode = 0;
+        // Windows keeps no file number in the metadata; the time of creation tells a replaced file from a changed one.
+        #[cfg(windows)]
+        let inode = std::os::windows::fs::MetadataExt::creation_time(meta);
         Self { modified: meta.modified().ok(), len: meta.len(), inode }
     }
 }
@@ -57,9 +58,14 @@ struct Grant {
 }
 
 fn random_key() -> Result<String, String> {
-    use std::io::Read;
     let mut bytes = [0u8; 16];
-    fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes)).map_err(|_| "IO_ERROR")?;
+    #[cfg(windows)]
+    if !crate::win32::random(&mut bytes) { return Err("IO_ERROR".into()); }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes)).map_err(|_| "IO_ERROR")?;
+    }
     Ok(crate::fs::hex(&bytes))
 }
 
@@ -81,6 +87,7 @@ impl DocumentStore {
     }
 
     /// The files shown in a window now (a grant with a holder), each once, sorted by path.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn open_paths(&self) -> Vec<PathBuf> {
         let Ok(grants) = self.grants.lock() else { return Vec::new() };
         let mut paths: Vec<PathBuf> = grants.values().filter(|grant| grant.holder.is_some()).map(|grant| grant.path.clone()).collect();
@@ -89,7 +96,7 @@ impl DocumentStore {
         paths
     }
 
-    fn release(&self, token: &str) -> Result<(), String> {
+    pub(crate) fn release(&self, token: &str) -> Result<(), String> {
         self.grants.lock().map_err(|_| "IO_ERROR")?.remove(token);
         Ok(())
     }
@@ -98,12 +105,7 @@ impl DocumentStore {
 /// Whether two granted paths are one file: the same path, or the same inode reached by another spelling
 /// (APFS ignores case, so `Notes.md` and `notes.md` can be one file).
 fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    if a == b { return true; }
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
+    a == b || crate::fs::path_identity(a).is_some_and(|a| crate::fs::path_identity(b) == Some(a))
 }
 
 /// Where a file that was just opened (`token`) is already shown, if anywhere.
@@ -190,6 +192,14 @@ pub(crate) fn document_identity(store: &DocumentStore, token: &str) -> Result<(P
     Ok((grant.path, grant.kind))
 }
 
+pub(crate) fn reading_document(store: &DocumentStore, token: &str, label: &str) -> Result<(PathBuf, String), String> {
+    let grant = store.grant(token)?;
+    if grant.kind != DocumentKind::Markdown || grant.holder.as_deref() != Some(label) {
+        return Err("OUT_OF_SCOPE".into());
+    }
+    Ok((grant.path, grant.revision))
+}
+
 /// Where `path` is after `old` was renamed to `new`: itself, or a file inside a renamed folder. `None` when it is elsewhere.
 pub(crate) fn moved_path(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
     path.strip_prefix(old).ok().map(|rest| if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) })
@@ -208,7 +218,6 @@ pub(crate) fn relocating(store: &DocumentStore, old: &Path, change: impl FnOnce(
     let new = change()?;
     for grant in grants.values_mut() { if let Some(moved) = moved_path(&grant.path, old, &new) { grant.path = moved; } }
     drop(grants);
-    #[cfg(target_os = "macos")]
     store.backups.relocate(old, &new);
     Ok(new)
 }
@@ -231,6 +240,7 @@ pub(crate) fn removing(store: &DocumentStore, path: &Path, label: &str, change: 
 /// Removes `path` with `change` for a phone (T148), open in a window or not, while no save runs. The grants stay:
 /// each window closes its tab when told (`remote-trashed`), which ends the tab's grant, or keeps it when it holds
 /// unsaved edits, which the Trash would not have.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn removing_for_phone(store: &DocumentStore, path: &Path, change: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let _paths = PATHS.write().map_err(|_| "IO_ERROR")?;
     store.backups.trash(path, change)
@@ -253,7 +263,7 @@ pub struct OpenDocument {
     pub(crate) token: String,
     pub(crate) name: String,
     pub(crate) markdown: String,
-    revision: String,
+    pub(crate) revision: String,
     asset_key: String,
     /// `markdown`, `text`, `code` or `pdf`. A PDF has no text here; its bytes are read in ranges.
     pub(crate) kind: &'static str,
@@ -453,13 +463,14 @@ pub(crate) fn open_granted_path(store: &DocumentStore, path: &Path) -> Result<Op
 fn read_range(grant: &Grant, offset: u64, length: u64) -> Result<Vec<u8>, String> {
     if grant.kind != DocumentKind::Pdf { return Err("OUT_OF_SCOPE".into()); }
     if length == 0 || length > MAX_RANGE { return Err("INVALID_RANGE".into()); }
-    let file = open_no_follow(&grant.path)?;
+    use std::io::{Read, Seek};
+    let mut file = open_no_follow(&grant.path)?;
     let meta = file.metadata().map_err(|_| "NOT_FOUND")?;
     if !meta.is_file() { return Err("OUT_OF_SCOPE".into()); }
     if grant.stamp.is_some_and(|stamp| stamp != FileStamp::of(&meta)) { return Err("CHANGED".into()); }
     if offset >= meta.len() { return Err("INVALID_RANGE".into()); }
     let mut bytes = vec![0u8; length.min(meta.len() - offset) as usize];
-    std::os::unix::fs::FileExt::read_exact_at(&file, &mut bytes, offset).map_err(|_| "IO_ERROR")?;
+    file.seek(std::io::SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut bytes)).map_err(|_| "IO_ERROR")?;
     Ok(bytes)
 }
 
@@ -1073,17 +1084,17 @@ fn read_scoped_asset(grant: &Grant, relative: &str, roots: &[PathBuf]) -> Result
     return read_asset_from_directory(base, &inside);
     #[cfg(not(target_os = "macos"))]
     {
-    let root = fs::canonicalize(base).map_err(|_| "NOT_FOUND")?;
-    let target = fs::canonicalize(root.join(inside.join("/"))).map_err(|_| "NOT_FOUND")?;
-    if !target.starts_with(&root) { return Err("OUT_OF_SCOPE".into()); }
-    let meta = fs::metadata(&target).map_err(|_| "NOT_FOUND")?;
-    if !meta.is_file() || meta.len() as usize > MAX_IMAGE { return Err("IMAGE_TOO_LARGE".into()); }
-    fs::read(target).map_err(|_| "IO_ERROR".into())
+    if fs::canonicalize(base).map_err(|_| "NOT_FOUND")? != base { return Err("OUT_OF_SCOPE".into()); }
+    let mut target = base.to_path_buf();
+    for part in &inside {
+        target.push(part);
+        if fs::symlink_metadata(&target).map_err(|_| "NOT_FOUND")?.file_type().is_symlink() { return Err("OUT_OF_SCOPE".into()); }
+    }
+    read_open_image(fs::File::open(&target).map_err(|_| "OUT_OF_SCOPE")?)
     }
 }
 
 /// The bytes of an image that is already open, refused when it is not a regular file or is over the image limit.
-#[cfg(target_os = "macos")]
 fn read_open_image(image: fs::File) -> Result<Vec<u8>, String> {
     
     let meta = image.metadata().map_err(|_| "NOT_FOUND")?;
@@ -1118,6 +1129,13 @@ pub async fn export_html(app: AppHandle, window: WebviewWindow, html: String) ->
     Ok(Some(filename(&path)))
 }
 
+fn commit_note(store: &DocumentStore, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let _paths = PATHS.read().map_err(|_| "IO_ERROR")?;
+    let _write = SAVE_LOCK.lock().map_err(|_| "IO_ERROR")?;
+    not_shown(store, path)?;
+    commit_chosen_locked(path, bytes, &store.backups).map(|_| ())
+}
+
 /// A name the frontend may suggest for a note: one Markdown file name, no path.
 fn note_name(name: &str) -> bool {
     plain_file_name(name) && name.to_ascii_lowercase().ends_with(".md")
@@ -1138,7 +1156,7 @@ pub async fn save_note_beside(app: AppHandle, window: WebviewWindow, store: Stat
     if !markdown_path(&path) { return Err("UNSUPPORTED_FILE_TYPE".into()); }
     let parent = fs::canonicalize(path.parent().ok_or("INVALID_PATH")?).map_err(|_| "INVALID_PATH")?;
     let path = parent.join(path.file_name().ok_or("INVALID_PATH")?);
-    commit_chosen(&path, markdown.as_bytes(), &store.backups)?;
+    commit_note(&store, &path, markdown.as_bytes())?;
     Ok(Some(filename(&path)))
 }
 
@@ -1202,6 +1220,12 @@ mod tests {
         assert!(not_shown(&store, &shown).is_ok());
         hand_over(&store, &token, "workspace-2").unwrap();
         assert_eq!(not_shown(&store, &shown).err().as_deref(), Some("FILE_OPEN_ELSEWHERE"));
+        let alias = dir.join("alias.md");
+        fs::hard_link(&shown, &alias).unwrap();
+        for path in [&alias, &shown] {
+            assert_eq!(commit_note(&store, path, b"notes").unwrap_err(), "FILE_OPEN_ELSEWHERE");
+        }
+        assert_eq!(fs::read(&shown).unwrap(), b"a");
         assert!(not_shown(&store, &free).is_ok(), "a file that does not exist yet is free");
         fs::remove_dir_all(dir).unwrap();
     }
@@ -1222,7 +1246,7 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn desktop_and_phone_trash_only_discard_the_corresponding_app_backup_after_success() {
         let dir = sample_dir();
@@ -1469,11 +1493,11 @@ mod tests {
         let dir = sample_dir();
         let real = dir.join("real"); fs::create_dir(&real).unwrap();
         fs::write(real.join("note.md"), b"safe").unwrap();
-        std::os::unix::fs::symlink(real.join("note.md"), dir.join("link.md")).unwrap();
+        crate::fs::test_link(real.join("note.md"), dir.join("link.md")).unwrap();
         assert_eq!(validate_selected_file(&real.join("note.md")).unwrap(), fs::canonicalize(real.join("note.md")).unwrap());
         assert_eq!(validate_selected_file(&dir.join("link.md")).err().as_deref(), Some("OUT_OF_SCOPE"));
         assert_eq!(read_markdown(&dir.join("link.md")).err().as_deref(), Some("OUT_OF_SCOPE"));
-        std::os::unix::fs::symlink(&real, dir.join("parent-link")).unwrap();
+        crate::fs::test_link(&real, dir.join("parent-link")).unwrap();
         assert_eq!(validate_selected_file(&dir.join("parent-link/note.md")).unwrap(), fs::canonicalize(real.join("note.md")).unwrap());
         assert_eq!(read_markdown(&dir.join("parent-link/note.md")).err().as_deref(), Some("OUT_OF_SCOPE"));
         fs::remove_dir_all(dir).unwrap();
@@ -1507,16 +1531,15 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn new_kinds_do_not_follow_links_either() {
         let dir = sample_dir();
         let real = dir.join("real"); fs::create_dir(&real).unwrap();
         fs::write(real.join("a.txt"), b"text").unwrap();
         fs::write(real.join("a.pdf"), b"%PDF-1.4\n").unwrap();
-        std::os::unix::fs::symlink(real.join("a.txt"), dir.join("link.txt")).unwrap();
-        std::os::unix::fs::symlink(real.join("a.pdf"), dir.join("link.pdf")).unwrap();
-        std::os::unix::fs::symlink(&real, dir.join("parent-link")).unwrap();
+        crate::fs::test_link(real.join("a.txt"), dir.join("link.txt")).unwrap();
+        crate::fs::test_link(real.join("a.pdf"), dir.join("link.pdf")).unwrap();
+        crate::fs::test_link(&real, dir.join("parent-link")).unwrap();
         for name in ["link.txt", "link.pdf", "parent-link/a.txt", "parent-link/a.pdf"] { assert_eq!(read_document(&dir.join(name)).err().as_deref(), Some("OUT_OF_SCOPE"), "{name}"); }
         assert_eq!(validate_selected_file(&dir.join("link.pdf")).err().as_deref(), Some("OUT_OF_SCOPE"));
         fs::remove_dir_all(dir).unwrap();
@@ -1549,10 +1572,9 @@ mod tests {
         assert_eq!(read_range(&grant, 0, 9).err().as_deref(), Some("CHANGED"));
         let (status, _) = disk_status(&grant).unwrap();
         assert_eq!(status.kind, "changed");
-        #[cfg(unix)]
         {
             fs::remove_file(&path).unwrap();
-            std::os::unix::fs::symlink(dir.join("note.md"), &path).unwrap();
+            crate::fs::test_link(dir.join("note.md"), &path).unwrap();
             assert_eq!(read_range(&grant, 0, 6).err().as_deref(), Some("OUT_OF_SCOPE"));
         }
         fs::remove_dir_all(dir).unwrap();
@@ -1635,9 +1657,9 @@ mod tests {
         fs::write(&image, png).unwrap();
         assert_eq!(read_selected_image_bytes(&image).unwrap(), png);
         fs::remove_file(&image).unwrap();
-        std::os::unix::fs::symlink(dir.join("outside.png"), &image).unwrap();
+        crate::fs::test_link(dir.join("outside.png"), &image).unwrap();
         assert_eq!(read_selected_image_bytes(&image).err().as_deref(), Some("OUT_OF_SCOPE"));
-        fs::remove_file(&image).unwrap();
+        crate::fs::test_unlink(&image);
         let large = fs::File::create(&image).unwrap();
         large.set_len(MAX_IMAGE as u64 + 1).unwrap();
         assert_eq!(read_selected_image_bytes(&image).err().as_deref(), Some("IMAGE_TOO_LARGE"));
@@ -1652,24 +1674,31 @@ mod tests {
         fs::write(dir.join("images/a.png"), b"shared").unwrap();
         fs::write(dir.join("posts/2024-08/b.png"), b"beside").unwrap();
         let grant = Grant { holder: None, observed: None, path: dir.join("posts/2024-08/note.md"), revision: String::new(), stamp: None, asset_key: String::new(), kind: DocumentKind::Markdown, encoding: TextEncoding::UTF8 };
+        // A path from `/` names nothing on Windows, whose paths start with a drive.
+        #[cfg(unix)]
         let absolute = format!("{}/images/a.png", dir.display());
         assert_eq!(read_scoped_asset(&grant, "../../images/a.png", &[]).err().as_deref(), Some("OUT_OF_SCOPE"));
+        #[cfg(unix)]
         assert_eq!(read_scoped_asset(&grant, &absolute, &[]).err().as_deref(), Some("OUT_OF_SCOPE"));
         let roots = [dir.clone()];
         assert_eq!(read_scoped_asset(&grant, "../../images/a.png", &roots).unwrap(), b"shared");
+        #[cfg(unix)]
         assert_eq!(read_scoped_asset(&grant, &absolute, &roots).unwrap(), b"shared");
+        #[cfg(unix)]
         assert_eq!(read_scoped_asset(&grant, &format!("{}/posts/2024-08/b.png", dir.display()), &[]).unwrap(), b"beside");
         assert_eq!(read_scoped_asset(&grant, "../../../outside.png", &roots).err().as_deref(), Some("OUT_OF_SCOPE"));
         assert_eq!(read_scoped_asset(&grant, "../../images/../images/a.png", &roots).err().as_deref(), Some("OUT_OF_SCOPE"));
         // An open folder that does not hold the document lends it nothing.
         assert_eq!(read_scoped_asset(&grant, "../../images/a.png", &[dir.join("images")]).err().as_deref(), Some("OUT_OF_SCOPE"));
-        std::os::unix::fs::symlink(dir.join("images"), dir.join("posts/linked")).unwrap();
+        crate::fs::test_link(dir.join("images"), dir.join("posts/linked")).unwrap();
         assert_eq!(read_scoped_asset(&grant, "../linked/a.png", &roots).err().as_deref(), Some("OUT_OF_SCOPE"));
         let store = DocumentStore::default();
         let key = random_key().unwrap();
         store.grants.lock().unwrap().insert("doc-1".into(), Grant { asset_key: key.clone(), ..grant });
         assert_eq!(read_keyed_asset(&store, &format!("/{key}~2/images/a.png"), &roots).unwrap().0, b"shared");
+        #[cfg(unix)]
         let encoded = absolute.split('/').skip(1).map(|part| percent_encoding::utf8_percent_encode(part, percent_encoding::NON_ALPHANUMERIC).to_string()).collect::<Vec<_>>().join("/");
+        #[cfg(unix)]
         assert_eq!(read_keyed_asset(&store, &format!("/{key}~/{encoded}"), &roots).unwrap().0, b"shared");
         for bad in ["~0", "~02", "~x", "~-1"] { assert!(read_keyed_asset(&store, &format!("/{key}{bad}/images/a.png"), &roots).is_err(), "{bad}"); }
         fs::remove_dir_all(dir).unwrap();
@@ -1681,7 +1710,7 @@ mod tests {
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(dir.join("assets/good.png"), b"safe bytes").unwrap();
         fs::write(dir.join("outside.png"), b"outside").unwrap();
-        std::os::unix::fs::symlink(dir.join("outside.png"), dir.join("assets/link.png")).unwrap();
+        crate::fs::test_link(dir.join("outside.png"), dir.join("assets/link.png")).unwrap();
         let grant = Grant { holder: None, observed: None, path: dir.join("note.md"), revision: String::new(), stamp: None, asset_key: String::new(), kind: DocumentKind::Markdown, encoding: TextEncoding::UTF8 };
         assert_eq!(read_scoped_asset(&grant, "assets/good.png", &[]).unwrap(),b"safe bytes");
         assert_eq!(read_scoped_asset(&grant, "assets/../outside.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
@@ -1691,14 +1720,15 @@ mod tests {
         assert_eq!(read_scoped_asset(&grant, "配图/市场.png", &[]).unwrap(),b"local image");
         assert_eq!(read_scoped_asset(&grant, "./配图/市场.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
         assert_eq!(read_scoped_asset(&grant, "配图//市场.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
-        std::os::unix::fs::symlink(dir.join("assets"), dir.join("linked-images")).unwrap();
+        crate::fs::test_link(dir.join("assets"), dir.join("linked-images")).unwrap();
         assert_eq!(read_scoped_asset(&grant, "linked-images/good.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
         assert_eq!(read_scoped_asset(&grant, "assets/link.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
         let large = fs::File::create(dir.join("assets/large.png")).unwrap();
         large.set_len(MAX_IMAGE as u64 + 1).unwrap();
         assert_eq!(read_scoped_asset(&grant, "assets/large.png", &[]).err().as_deref(),Some("IMAGE_TOO_LARGE"));
+        drop(large);
         fs::rename(dir.join("assets"), dir.join("real-assets")).unwrap();
-        std::os::unix::fs::symlink(dir.join("real-assets"), dir.join("assets")).unwrap();
+        crate::fs::test_link(dir.join("real-assets"), dir.join("assets")).unwrap();
         assert_eq!(read_scoped_asset(&grant, "assets/good.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
         fs::remove_dir_all(dir).unwrap();
     }
@@ -1762,15 +1792,18 @@ mod tests {
         let outside = dir.join("outside.md");
         fs::write(&outside, b"first").unwrap();
         fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        crate::fs::test_link(&outside, &path).unwrap();
         assert_eq!(disk_status(&grant).unwrap().0.kind, "changed", "a link is not read through, even to identical bytes");
-        fs::remove_file(&path).unwrap();
-        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        // Opening a FIFO for reading would wait for a writer; this returns at once.
-        let (status, _) = disk_status(&grant).unwrap();
-        assert_eq!((status.kind, status.revision), ("changed", None));
-        assert!(read_document(&path).is_err());
+        crate::fs::test_unlink(&path);
+        #[cfg(unix)]
+        {
+            let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            // Opening a FIFO for reading would wait for a writer; this returns at once.
+            let (status, _) = disk_status(&grant).unwrap();
+            assert_eq!((status.kind, status.revision), ("changed", None));
+            assert!(read_document(&path).is_err());
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1788,7 +1821,7 @@ mod tests {
         let outside = dir.join("outside.md");
         fs::write(&outside, b"keep").unwrap();
         let link = dir.join("link.md");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        crate::fs::test_link(&outside, &link).unwrap();
         assert_eq!(commit_chosen(&link, b"x", &backups), Err("TARGET_EXISTS".into()));
         fs::create_dir(dir.join("folder.md")).unwrap();
         assert_eq!(commit_chosen(&dir.join("folder.md"), b"x", &backups), Err("TARGET_EXISTS".into()));

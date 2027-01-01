@@ -1,16 +1,11 @@
-#[cfg(not(target_os = "macos"))]
-use std::fs::OpenOptions;
 use std::{ffi::OsStr, fs::{self, File}, io::Write, path::{Path, PathBuf}};
 
 const MAX_ASSET: u64 = crate::file_kinds::MAX_IMAGE_BYTES;
-#[cfg(target_os = "macos")]
 static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-#[cfg(target_os = "macos")]
 use std::sync::atomic::Ordering;
 
 #[cfg(test)]
 thread_local! { pub(crate) static FAIL_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-#[cfg(target_os = "macos")]
 fn fail_write() -> bool {
     #[cfg(test)]
     return FAIL_WRITE.with(|fail| fail.get());
@@ -127,10 +122,17 @@ impl AssetDirectory {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let path = self.assets_path.join(name);
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_| "ASSET_WRITE_FAILED")?;
-            if file.write_all(bytes).and_then(|_| file.sync_all()).is_err() { let _ = fs::remove_file(&path); return Err("ASSET_WRITE_FAILED".into()); }
-            Ok(PutResult::Created)
+            let temp = self.assets_path.join(format!(".mino-asset-{}-{}.tmp", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed)));
+            let written = if fail_write() { Err(std::io::Error::other("injected")) } else { File::create_new(&temp).and_then(|mut file| { file.write_all(bytes)?; file.sync_all() }) };
+            let placed = written.and_then(|()| crate::fs::rename_new(&temp, &self.assets_path.join(name)));
+            let Err(error) = placed else { return Ok(PutResult::Created) };
+            let _ = fs::remove_file(&temp);
+            if error.kind() != std::io::ErrorKind::AlreadyExists { return Err("ASSET_WRITE_FAILED".into()); }
+            match self.read(name)? {
+                Some(existing) if existing == bytes => Ok(PutResult::ExistingSame),
+                Some(_) => Ok(PutResult::ExistingDifferent),
+                None => Err("ASSET_WRITE_FAILED".into()),
+            }
         }
     }
 

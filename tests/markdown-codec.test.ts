@@ -1,8 +1,13 @@
+import { emptyMarkdown } from '../src/core/markdown/format'
 import { describe, expect, it } from 'vitest'
 import { composeVisualMarkdown, prepareMarkdown } from '../src/core/markdown/codec'
 import { describeIssues, exceedsVisualLimit, protectedFragments, VISUAL_SIZE_LIMIT_BYTES } from '../src/core/markdown/compatibility'
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
+
+it('can initialize empty tabs without loading the Markdown parser', () => {
+  expect(emptyMarkdown()).toEqual(prepareMarkdown(''))
+})
 
 describe('Markdown codec', () => {
   it('keeps BOM, CRLF, front matter, and final newline when visual text changes', () => {

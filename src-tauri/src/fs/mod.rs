@@ -122,6 +122,51 @@ pub fn stat_at(directory: &std::fs::File, name: &std::ffi::CStr) -> Result<Optio
     if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err("OUT_OF_SCOPE".into()) }
 }
 
+/// Which file this is, whatever its path: the volume and the number of the file on it. `None` when that is unknown.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn identity(file: &std::fs::File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    return file.metadata().ok().map(|meta| { use std::os::unix::fs::MetadataExt; (meta.dev(), meta.ino()) });
+    #[cfg(windows)]
+    crate::win32::file_identity(file)
+}
+
+/// The same for what stands at a path now.
+pub fn path_identity(path: &std::path::Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    return std::fs::metadata(path).ok().map(|meta| { use std::os::unix::fs::MetadataExt; (meta.dev(), meta.ino()) });
+    #[cfg(windows)]
+    crate::win32::path_identity(path)
+}
+
+/// Makes a change of the names in a folder durable. Windows has no such call for a folder: there the renames of
+/// `rename_new` and `replace_file` reach the disk before they return.
+#[cfg(not(target_os = "macos"))]
+pub fn sync_directory(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    { let _ = path; Ok(()) }
+    #[cfg(not(windows))]
+    std::fs::File::open(path)?.sync_all()
+}
+
+/// Gives a file another name on its volume, never replacing what is there.
+#[cfg(not(target_os = "macos"))]
+pub fn rename_new(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return crate::win32::rename_new(from, to);
+    #[cfg(not(windows))]
+    std::fs::hard_link(from, to).and_then(|()| std::fs::remove_file(from))
+}
+
+/// Puts a finished file in the place of an existing one in one step.
+#[cfg(not(target_os = "macos"))]
+pub fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return crate::win32::replace_file(from, to);
+    #[cfg(not(windows))]
+    std::fs::rename(from, to)
+}
+
 /// The error code for an entry that could not be opened: missing, or refused (a link, no permission).
 pub fn missing_or_refused(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound { "NOT_FOUND" } else { "OUT_OF_SCOPE" }.into()
@@ -153,9 +198,16 @@ pub fn write_chosen_file(path: &std::path::Path, bytes: Vec<u8>, timeout: std::t
 
 fn write_in_place(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o644)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o644).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    #[cfg(not(target_os = "macos"))]
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) { return Err("IO_ERROR".into()); }
+    let mut file = options.open(path)
         .map_err(|error| if error.kind() == std::io::ErrorKind::PermissionDenied { "PERMISSION_DENIED".to_string() } else { "IO_ERROR".to_string() })?;
     if !file.metadata().map_err(|_| "IO_ERROR")?.is_file() { return Err("INVALID_PATH".into()); }
     file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|_| "IO_ERROR".into())
@@ -215,6 +267,26 @@ pub(crate) fn test_dir(tag: &str) -> std::path::PathBuf {
     std::fs::canonicalize(dir).unwrap()
 }
 
+/// Makes a link for a test. Windows gives a file link only to an administrator or in Developer Mode; without either, the
+/// link under the file's name is a junction to its folder, which needs neither and is refused by the same checks.
+#[cfg(test)]
+pub(crate) fn test_link(target: impl AsRef<std::path::Path>, link: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+    let (target, link) = (target.as_ref(), link.as_ref());
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    {
+        if !target.is_dir() && std::os::windows::fs::symlink_file(target, link).is_ok() { return Ok(()); }
+        let folder = if target.is_dir() { target } else { target.parent().unwrap() };
+        let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(crate::win32::plain_path(link)).arg(crate::win32::plain_path(folder)).output()?;
+        if made.status.success() { Ok(()) } else { Err(std::io::Error::other(String::from_utf8_lossy(&made.stderr).into_owned())) }
+    }
+}
+
+/// Removes a link `test_link` made.
+#[cfg(test)]
+pub(crate) fn test_unlink(link: &std::path::Path) { std::fs::remove_file(link).or_else(|_| std::fs::remove_dir(link)).unwrap(); }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,7 +313,7 @@ mod tests {
         let elsewhere = dir.join("elsewhere");
         std::fs::write(&elsewhere, b"keep").unwrap();
         let link = dir.join("link.pdf");
-        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        test_link(&elsewhere, &link).unwrap();
         assert!(write_chosen_file(&link, b"x".to_vec(), CHOSEN_FILE_TIMEOUT).is_err());
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"keep");
         assert_eq!(write_chosen_file(&dir, b"x".to_vec(), CHOSEN_FILE_TIMEOUT), Err("IO_ERROR".into()));

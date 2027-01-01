@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use tauri::{Manager, WebviewWindow};
 
 /// The Markdown type most apps declare; always included besides what the extensions resolve to.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MARKDOWN_TYPE: &str = "net.daringfireball.markdown";
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -19,11 +20,13 @@ pub struct DefaultApp {
 }
 
 /// The `.app` folder the running executable sits in, or `None` for a development build run from `target/`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn bundle_of(executable: &Path) -> Option<PathBuf> {
     executable.ancestors().find(|path| path.extension().is_some_and(|ext| ext == "app") && path.join("Contents/Info.plist").is_file()).map(Path::to_path_buf)
 }
 
 /// The content types first, without duplicates, in a stable order.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn unique_types(types: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = Vec::new();
     for value in types { if !value.is_empty() && !seen.contains(&value) { seen.push(value); } }
@@ -101,7 +104,18 @@ fn state(bundle_id: &str) -> DefaultApp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows shows the program behind `.md` by its description; whether it is this one is told by the executable.
+#[cfg(windows)]
+fn state(_: &str) -> DefaultApp {
+    let own = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+    let is_own = |extension: &&str| crate::win32::associated_program(extension).and_then(|program| std::fs::canonicalize(program).ok()).is_some_and(|program| Some(program) == own);
+    match crate::file_kinds::MARKDOWN_EXTENSIONS.iter().find(|extension| !is_own(extension)) {
+        None => DefaultApp { is_default: true, current: None },
+        Some(extension) => DefaultApp { is_default: false, current: crate::win32::associated_program(extension).and_then(|_| crate::win32::associated_name(extension)) },
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn state(_: &str) -> DefaultApp { DefaultApp { is_default: false, current: None } }
 
 #[tauri::command(async)]
@@ -115,6 +129,11 @@ pub fn markdown_default_app(window: WebviewWindow) -> Result<DefaultApp, String>
 #[tauri::command(async)]
 pub fn make_default_markdown_app(window: WebviewWindow) -> Result<DefaultApp, String> {
     crate::require_app_window(&window)?;
+    // Windows lets only the user choose: its page for it opens, and the settings page asks again when it is shown.
+    #[cfg(windows)]
+    return if crate::win32::open_url("ms-settings:defaultapps") { Ok(state("")) } else { Err("LAUNCH_SERVICES".into()) };
+    #[cfg(not(windows))]
+    {
     let bundle = std::env::current_exe().ok().as_deref().and_then(bundle_of).ok_or("NOT_BUNDLED")?;
     let bundle_id = window.app_handle().config().identifier.clone();
     #[cfg(target_os = "macos")]
@@ -127,6 +146,7 @@ pub fn make_default_markdown_app(window: WebviewWindow) -> Result<DefaultApp, St
     }
     #[cfg(not(target_os = "macos"))]
     { let _ = (bundle, bundle_id); Err("LAUNCH_SERVICES".into()) }
+    }
 }
 
 #[cfg(test)]

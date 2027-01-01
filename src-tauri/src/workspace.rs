@@ -18,7 +18,24 @@ struct EntryGrant { workspace: String, root: PathBuf, path: PathBuf, directory: 
 #[derive(Default)]
 /// The entries, and for each open folder the windows that show it: one grant serves every window that opens
 /// the same folder, and it ends when the last of them closes it.
-pub struct WorkspaceStore(Mutex<HashMap<String, EntryGrant>>, Mutex<HashMap<String, HashSet<String>>>);
+pub struct WorkspaceStore(
+    Mutex<HashMap<String, EntryGrant>>,
+    Mutex<HashMap<String, HashSet<String>>>,
+    Mutex<Vec<Arc<Listing>>>,
+);
+
+/// A continuation is valid only for the same sorted directory listing. It never grants access.
+struct Listing {
+    id: u64,
+    token: String,
+    directory: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    children: Vec<(String, PathBuf, bool)>,
+}
+
+static NEXT_LISTING: AtomicU64 = AtomicU64::new(1);
+const MAX_CACHED_ENTRIES: usize = 50_000;
+
 impl WorkspaceStore {
     /// The entry a token was issued for; an unknown token is out of scope.
     fn grant(&self, token: &str) -> Result<EntryGrant, String> {
@@ -38,7 +55,7 @@ pub struct WorkspaceRoot { token: String, name: String }
 pub struct WorkspaceEntry { token: String, name: String, directory: bool }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChildrenPage { entries: Vec<WorkspaceEntry>, next_offset: Option<usize> }
+pub struct ChildrenPage { listing_id: u64, entries: Vec<WorkspaceEntry>, next_offset: Option<usize> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit { token: String, name: String, path: String, line: usize, snippet: String, occurrence: usize }
@@ -55,8 +72,14 @@ pub(crate) fn is_document(path: &Path) -> bool { DocumentKind::of(path).is_some(
 /// to case. Used as a cached sort key, so the lowercase names are made once, not for every comparison (T100).
 pub(crate) fn listing_order(name: &str, directory: bool) -> (bool, String, String) { (!directory, name.to_lowercase(), name.to_owned()) }
 pub(crate) fn ignored(name: &str) -> bool { name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist" | "build" | "assets" | "venv" | "__pycache__") }
+/// Names Windows cannot store as written: a reserved character, a final dot, or the name of a device.
+fn windows_refuses(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered = |device: &str| stem.strip_prefix(device).is_some_and(|rest| matches!(rest, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    name.contains(['<', '>', '"', '|', '?', '*']) || name.ends_with('.') || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT")
+}
 fn valid_name(name: &str, directory: bool) -> bool {
-    !name.is_empty() && name.len() <= 200 && name == name.trim() && !ignored(name) && !name.contains(['/', '\\', ':']) && !name.chars().any(char::is_control) && (directory || file_kinds::is_text_path(Path::new(name)))
+    !(cfg!(windows) && windows_refuses(name)) && !name.is_empty() && name.len() <= 200 && name == name.trim() && !ignored(name) && !name.contains(['/', '\\', ':']) && !name.chars().any(char::is_control) && (directory || file_kinds::is_text_path(Path::new(name)))
 }
 /// A file keeps its kind when renamed, so a document that is open stays what it was opened as. A PDF or an image
 /// may be renamed, though one cannot be created.
@@ -110,7 +133,7 @@ fn confirmed(checks: Result<(), String>, target: &Path, before: &libc::stat) -> 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 thread_local! { static UNCERTAIN_AFTER_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 #[cfg(target_os = "macos")]
@@ -128,7 +151,69 @@ fn create_entry_at(parent: &Path, name: &str, directory: bool) -> Result<(), Str
     same_directory(parent, &held)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The checked folder a change is made in: still the one its path names, and no link.
+#[cfg(windows)]
+fn standing(parent: &Path) -> Result<(), String> {
+    if fs::canonicalize(parent).map_err(|_| "OUT_OF_SCOPE")? == parent { Ok(()) } else { Err("OUT_OF_SCOPE".into()) }
+}
+
+/// The entry is what the sidebar listed, and no link.
+#[cfg(windows)]
+fn standing_entry(path: &Path, directory: bool) -> Result<(), String> {
+    standing(path.parent().ok_or("INVALID_PATH")?)?;
+    let meta = fs::symlink_metadata(path).map_err(|error| crate::fs::missing_or_refused(&error))?;
+    if if directory { meta.is_dir() } else { meta.is_file() } { Ok(()) } else { Err("OUT_OF_SCOPE".into()) }
+}
+
+#[cfg(windows)]
+fn rename_code(error: std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::AlreadyExists => "TARGET_EXISTS",
+        std::io::ErrorKind::CrossesDevices => "CROSS_DEVICE",
+        std::io::ErrorKind::PermissionDenied => "PERMISSION_DENIED",
+        _ => "IO_ERROR",
+    }.into()
+}
+
+#[cfg(windows)]
+fn create_entry_at(parent: &Path, name: &str, directory: bool) -> Result<(), String> {
+    standing(parent)?;
+    let path = parent.join(name);
+    if directory { fs::create_dir(&path) } else { fs::File::create_new(&path).and_then(|file| file.sync_all()) }.map_err(rename_code)
+}
+
+#[cfg(windows)]
+pub(crate) fn rename_entry_at(source: &Path, new_name: &str, directory: bool) -> Result<PathBuf, String> {
+    standing_entry(source, directory)?;
+    let target = source.parent().ok_or("INVALID_PATH")?.join(new_name);
+    if source.file_name() != target.file_name() { crate::win32::rename_new(source, &target).map_err(rename_code)?; }
+    Ok(target)
+}
+
+/// Moves `source` into the folder `target_parent` under the same name, never replacing an entry there.
+#[cfg(windows)]
+fn move_entry_at(source: &Path, target_parent: &Path, directory: bool) -> Result<PathBuf, String> {
+    standing_entry(source, directory)?;
+    standing(target_parent)?;
+    if directory && target_parent.starts_with(source) { return Err("INVALID_TARGET".into()); }
+    let target = target_parent.join(source.file_name().ok_or("INVALID_PATH")?);
+    crate::win32::rename_new(source, &target).map_err(rename_code)?;
+    Ok(target)
+}
+
+#[cfg(windows)]
+pub(crate) fn move_to_trash(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "NOT_FOUND")?;
+    standing_entry(path, meta.is_dir())?;
+    // Tests leave nothing in the Recycle Bin of whoever runs them; `win32.rs` has a test for the real one.
+    #[cfg(test)]
+    let moved = if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }.is_ok();
+    #[cfg(not(test))]
+    let moved = crate::win32::trash(path);
+    if moved { Ok(()) } else { Err("TRASH_FAILED".into()) }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn create_entry_at(_parent: &Path, _name: &str, _directory: bool) -> Result<(), String> { Err("UNSUPPORTED_PLATFORM".into()) }
 
 #[cfg(target_os = "macos")]
@@ -171,7 +256,7 @@ pub(crate) fn rename_entry_at(source: &Path, new_name: &str, directory: bool) ->
     Ok(target)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn rename_entry_at(_source: &Path, _new_name: &str, _directory: bool) -> Result<PathBuf, String> { Err("UNSUPPORTED_PLATFORM".into()) }
 
 /// Moves `source` into the folder `target_parent` under the same name, never replacing an entry there.
@@ -209,7 +294,7 @@ fn move_entry_at(source: &Path, target_parent: &Path, directory: bool) -> Result
     Ok(target)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn move_entry_at(_source: &Path, _target_parent: &Path, _directory: bool) -> Result<PathBuf, String> { Err("UNSUPPORTED_PLATFORM".into()) }
 fn checked_path(grant: &EntryGrant) -> Result<PathBuf, String> {
     let meta = fs::symlink_metadata(&grant.path).map_err(|_| "NOT_FOUND")?;
@@ -218,12 +303,10 @@ fn checked_path(grant: &EntryGrant) -> Result<PathBuf, String> {
     if !canonical.starts_with(&grant.root) { return Err("OUT_OF_SCOPE".into()); }
     Ok(canonical)
 }
-fn list_at(store: &WorkspaceStore, token: &str, offset: usize) -> Result<ChildrenPage, String> {
-    let grant = store.grant(token)?;
-    if !grant.directory { return Err("OUT_OF_SCOPE".into()); }
-    let directory = checked_path(&grant)?;
+
+fn scan_directory(token: &str, directory: &Path, modified: Option<std::time::SystemTime>) -> Result<Listing, String> {
     let mut children = Vec::new();
-    for entry in fs::read_dir(&directory).map_err(|_| "PERMISSION_DENIED")? {
+    for entry in fs::read_dir(directory).map_err(|_| "PERMISSION_DENIED")? {
         let entry = entry.map_err(|_| "IO_ERROR")?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if ignored(&name) { continue; }
@@ -235,32 +318,91 @@ fn list_at(store: &WorkspaceStore, token: &str, offset: usize) -> Result<Childre
     }
     // Folders first, then by name without regard to case; the lowercase names are made once, not for every comparison (T100).
     children.sort_by_cached_key(|(name, _, directory)| listing_order(name, *directory));
-    let total = children.len();
-    let current_paths: HashSet<_> = children.iter().map(|(_, path, directory)| (path.clone(), *directory)).collect();
-    let page = children.into_iter().skip(offset).take(PAGE_SIZE).collect::<Vec<_>>();
-    let mut entries = Vec::with_capacity(page.len());
-    let mut map = store.0.lock().map_err(|_| "IO_ERROR")?;
+    Ok(Listing {
+        id: NEXT_LISTING.fetch_add(1, Ordering::Relaxed),
+        token: token.to_owned(),
+        directory: directory.to_owned(),
+        modified,
+        children,
+    })
+}
+
+fn prune_missing(map: &mut HashMap<String, EntryGrant>, grant: &EntryGrant, listing: &Listing) {
+    let directory = listing.directory.as_path();
+    let current_paths: HashSet<_> = listing.children.iter().map(|(_, path, directory)| (path.as_path(), *directory)).collect();
     let stale_directories = map.values().filter(|entry| {
-        entry.workspace == grant.workspace && entry.directory && entry.path.parent() == Some(directory.as_path()) && !current_paths.contains(&(entry.path.clone(), true))
+        entry.workspace == grant.workspace && entry.directory && entry.path.parent() == Some(directory) && !current_paths.contains(&(entry.path.as_path(), true))
     }).map(|entry| entry.path.clone()).collect::<Vec<_>>();
     map.retain(|_, entry| {
         if entry.workspace != grant.workspace { return true; }
         if stale_directories.iter().any(|path| entry.path.starts_with(path)) { return false; }
-        entry.path.parent() != Some(directory.as_path()) || current_paths.contains(&(entry.path.clone(), entry.directory))
+        entry.path.parent() != Some(directory) || current_paths.contains(&(entry.path.as_path(), entry.directory))
     });
-    let mut existing = HashMap::new();
-    for (token, entry) in map.iter() {
-        if entry.workspace == grant.workspace {
-            existing.insert((entry.path.clone(), entry.directory), token.clone());
+}
+
+fn list_page(store: &WorkspaceStore, token: &str, offset: usize, listing_id: Option<u64>) -> Result<ChildrenPage, String> {
+    let grant = store.grant(token)?;
+    if !grant.directory { return Err("OUT_OF_SCOPE".into()); }
+    let directory = checked_path(&grant)?;
+    let modified = fs::metadata(&directory).and_then(|meta| meta.modified()).ok();
+    let cached = if offset == 0 { None } else {
+        store.2.lock().map_err(|_| "IO_ERROR")?.iter().find(|item| {
+            Some(item.id) == listing_id && item.token == token && item.directory == directory && item.modified == modified
+        }).cloned()
+    };
+    // A change or eviction restarts at page one. The frontend replaces the old rows when the id changes.
+    let (listing, start) = match cached {
+        Some(listing) => (listing, offset),
+        None => (Arc::new(scan_directory(token, &directory, modified)?), 0),
+    };
+    let end = start.saturating_add(PAGE_SIZE).min(listing.children.len());
+    let page = listing.children.get(start..end).ok_or("INVALID_OFFSET")?;
+    let mut map = store.0.lock().map_err(|_| "IO_ERROR")?;
+    // The folder could have been moved or closed during the scan.
+    if map.get(token).is_none_or(|current| current.path != grant.path || current.workspace != grant.workspace) {
+        return Err("OUT_OF_SCOPE".into());
+    }
+    if start == 0 {
+        prune_missing(&mut map, &grant, &listing);
+        let mut cache = store.2.lock().map_err(|_| "IO_ERROR")?;
+        cache.retain(|item| item.token != token && map.contains_key(&item.token));
+        if listing.children.len() > PAGE_SIZE {
+            // Keep at least the current listing, even if a single directory exceeds the cache budget.
+            let mut total = listing.children.len() + cache.iter().map(|item| item.children.len()).sum::<usize>();
+            while total > MAX_CACHED_ENTRIES && !cache.is_empty() {
+                total -= cache.remove(0).children.len();
+            }
+            cache.push(listing.clone());
         }
     }
-    for (name, path, directory) in page {
-        let token = existing.get(&(path.clone(), directory)).cloned().unwrap_or_else(|| format!("entry-{}", NEXT_ENTRY.fetch_add(1, Ordering::Relaxed)));
-        map.insert(token.clone(), EntryGrant { workspace: grant.workspace.clone(), root: grant.root.clone(), path, directory });
-        entries.push(WorkspaceEntry { token, name, directory });
+    // Reuse grants issued by another window or by search, without cloning the entire workspace.
+    let mut existing = HashMap::with_capacity(page.len());
+    for (_, path, directory) in page {
+        existing.insert(path.clone(), (*directory, None));
     }
-    let next_offset = if offset + entries.len() < total { Some(offset + entries.len()) } else { None };
-    Ok(ChildrenPage { entries, next_offset })
+    for (key, entry) in map.iter() {
+        if entry.workspace == grant.workspace {
+            if let Some((directory, found)) = existing.get_mut(&entry.path) {
+                if *directory == entry.directory { *found = Some(key.clone()); }
+            }
+        }
+    }
+    let mut entries = Vec::with_capacity(page.len());
+    for (name, path, directory) in page {
+        let token = existing.remove(path).and_then(|(_, token)| token).unwrap_or_else(|| {
+            let key = format!("entry-{}", NEXT_ENTRY.fetch_add(1, Ordering::Relaxed));
+            map.insert(key.clone(), EntryGrant { workspace: grant.workspace.clone(), root: grant.root.clone(), path: path.clone(), directory: *directory });
+            key
+        });
+        entries.push(WorkspaceEntry { token, name: name.clone(), directory: *directory });
+    }
+    let next_offset = (end < listing.children.len()).then_some(end);
+    Ok(ChildrenPage { listing_id: listing.id, entries, next_offset })
+}
+
+#[cfg(test)]
+fn list_at(store: &WorkspaceStore, token: &str, offset: usize) -> Result<ChildrenPage, String> {
+    list_page(store, token, offset, None)
 }
 
 #[tauri::command]
@@ -324,9 +466,9 @@ pub(crate) fn workspace_path(store: &WorkspaceStore, token: &str) -> Result<Path
     checked_path(&grant)
 }
 #[tauri::command(async)]
-pub fn list_children(window: WebviewWindow, store: State<'_, WorkspaceStore>, directory_token: String, offset: usize) -> Result<ChildrenPage, String> {
+pub fn list_children(window: WebviewWindow, store: State<'_, WorkspaceStore>, directory_token: String, offset: usize, listing_id: Option<u64>) -> Result<ChildrenPage, String> {
     crate::require_workspace_window(&window)?;
-    list_at(&store, &directory_token, offset)
+    list_page(&store, &directory_token, offset, listing_id)
 }
 #[tauri::command(async)]
 pub fn open_workspace_document(window: WebviewWindow, workspace: State<'_, WorkspaceStore>, documents: State<'_, DocumentStore>, entry_token: String) -> Result<OpenDocument, String> {
@@ -353,6 +495,7 @@ fn release_for(store: &WorkspaceStore, token: &str, label: &str) -> Result<(), S
         windows.remove(token);
     }
     map.retain(|_, entry| entry.workspace != token);
+    store.2.lock().map_err(|_| "IO_ERROR")?.retain(|item| map.contains_key(&item.token));
     Ok(())
 }
 
@@ -456,7 +599,7 @@ pub(crate) fn move_to_trash(path: &Path) -> Result<(), String> {
     NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&reference, None).map_err(|_| "TRASH_FAILED")?;
     Ok(())
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn move_to_trash(_path: &Path) -> Result<(), String> { Err("UNSUPPORTED_PLATFORM".into()) }
 
 /// What removing an entry takes with it: the sidebar entries and the open documents at or inside its path.
@@ -485,6 +628,7 @@ pub fn workspace_entry_contents(window: WebviewWindow, store: State<'_, Workspac
 }
 
 /// Ends the sidebar's grants at or inside `path`, which a phone moved to the Trash, and gives their tokens.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn take_entries_within(store: &WorkspaceStore, path: &Path) -> Result<Vec<String>, String> {
     let mut entries = store.0.lock().map_err(|_| "IO_ERROR")?;
     let gone: Vec<String> = entries.iter().filter(|(_, item)| item.path.starts_with(path)).map(|(token, _)| token.clone()).collect();
@@ -590,6 +734,9 @@ pub(crate) fn search_root(root: &Path, query: &str, canceled: &impl Fn() -> bool
             let Ok(bytes) = crate::fs::bounded_file::read_no_follow(&path, MAX_SEARCH_DOCUMENT) else { skipped += 1; continue };
             let Ok(text) = crate::text_encoding::decode(&bytes).map(|decoded| decoded.text) else { skipped += 1; continue };
             let relative = path.strip_prefix(&root).map_err(|_| "OUT_OF_SCOPE")?.to_string_lossy().into_owned();
+            // The page writes and splits paths with `/` on every system.
+            #[cfg(windows)]
+            let relative = relative.replace('\\', "/");
             search_text(text.strip_prefix('\u{feff}').unwrap_or(&text), &query, &path, &relative, &mut hits);
             if hits.len() > MAX_SEARCH_HITS { break 'walk; }
         }
@@ -670,16 +817,15 @@ mod tests {
         assert_eq!(results.skipped, 0);
         fs::remove_dir_all(dir).unwrap();
     }
-    #[cfg(unix)]
     #[test]
     fn search_does_not_follow_links_or_accept_other_roots() {
         let dir = temp();
         let outside = temp();
         fs::write(outside.join("secret.md"), "needle").unwrap();
         fs::write(dir.join("inside.md"), "needle").unwrap();
-        std::os::unix::fs::symlink(outside.join("secret.md"), dir.join("link.md")).unwrap();
-        std::os::unix::fs::symlink(&outside, dir.join("linked-dir")).unwrap();
-        std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+        crate::fs::test_link(outside.join("secret.md"), dir.join("link.md")).unwrap();
+        crate::fs::test_link(&outside, dir.join("linked-dir")).unwrap();
+        crate::fs::test_link(&dir, dir.join("loop")).unwrap();
         let store = WorkspaceStore::default();
         let root = register_workspace(&store, dir.clone(), "main").unwrap();
         assert_eq!(searched(&store, &root.token, "needle").hits.iter().map(|hit| hit.path.as_str()).collect::<Vec<_>>(), vec!["inside.md"]);
@@ -756,7 +902,7 @@ mod tests {
     }
     /// A folder with files in it can be renamed: open files inside it, at any depth, keep working at the new
     /// place, sidebar entries below it keep their tokens, and a sibling whose name starts the same is left alone.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn renaming_a_folder_moves_everything_inside_it() {
         let dir = fs::canonicalize(temp()).unwrap();
@@ -794,7 +940,7 @@ mod tests {
     }
     /// Files and folders are dragged into other folders, also under another open folder: tokens and open files
     /// follow them, a name already there is not replaced, and a folder cannot go into itself.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     /// A Markdown file moved to another folder takes its `assets/` images along: copied into the target's
     /// `assets/` (made when missing), and in the old folder only an image something there still uses stays; an
     /// emptied `assets/` goes too (T109).
@@ -862,7 +1008,7 @@ mod tests {
 
     /// Moves `a.md`, which shows `assets/图 x.png`, from a folder holding `others` into a sibling folder, with
     /// `open` (a file of the old folder) open in a tab, and says whether the old image is still there.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn image_stays_after_move(others: &[(&str, &[u8])], open: Option<&str>) -> bool {
         let base = fs::canonicalize(temp()).unwrap();
         let dir = base.join("notes");
@@ -890,7 +1036,7 @@ mod tests {
     }
 
     /// An image of a moved file stays in the old folder whenever anything there could still show it.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_moved_files_image_stays_while_anything_in_the_old_folder_may_use_it() {
         // Nothing else uses it: it moves (goes to the Trash).
@@ -1031,7 +1177,7 @@ mod tests {
         fs::remove_dir_all(other).unwrap();
     }
     fn temp() -> PathBuf { crate::fs::test_dir("workspace-test") }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn workspace_create_and_rename_do_not_overwrite_existing_entries() {
         let dir = fs::canonicalize(temp()).unwrap();
@@ -1051,18 +1197,32 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn workspace_entry_operations_reject_parent_link_and_target_link() {
         let dir = fs::canonicalize(temp()).unwrap();
         create_entry_at(&dir, "first.md", false).unwrap();
-        std::os::unix::fs::symlink(dir.join("outside.md"), dir.join("link.md")).unwrap();
+        crate::fs::test_link(dir.join("outside.md"), dir.join("link.md")).unwrap();
         assert_eq!(rename_entry_at(&dir.join("first.md"), "link.md", false), Err("TARGET_EXISTS".into()));
         let alias = dir.with_extension("alias");
-        std::os::unix::fs::symlink(&dir, &alias).unwrap();
+        crate::fs::test_link(&dir, &alias).unwrap();
         assert_eq!(create_entry_at(&alias, "wrong.md", false), Err("OUT_OF_SCOPE".into()));
         assert!(!dir.join("wrong.md").exists());
-        fs::remove_file(alias).unwrap();
+        crate::fs::test_unlink(&alias);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn names_windows_cannot_store_are_refused_there() {
+        for name in ["CON.md", "nul.md", "com1.md", "LPT9.txt", "a?.md", "a|b.md", "<a>.md"] { assert_eq!(valid_name(name, false), !cfg!(windows), "{name}"); }
+        for name in ["console.md", "com10.md", "笔记.md", "a.b.md"] { assert!(valid_name(name, false), "{name}"); }
+        assert_eq!(valid_name("folder.", true), !cfg!(windows));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_is_not_moved_into_itself() {
+        let dir = temp();
+        fs::create_dir_all(dir.join("a/b")).unwrap();
+        assert_eq!(move_entry_at(&dir.join("a"), &dir.join("a/b"), true), Err("INVALID_TARGET".into()));
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -1071,7 +1231,7 @@ mod tests {
         for i in 0..10_001 { fs::write(dir.join(format!("note-{i:05}.md")),b"x").unwrap(); }
         fs::write(dir.join("skip.docx"),b"x").unwrap();
         fs::create_dir(dir.join(".hidden")).unwrap();
-        #[cfg(unix)] std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+        crate::fs::test_link(&dir, dir.join("loop")).unwrap();
         let store = WorkspaceStore::default();
         let canonical = fs::canonicalize(&dir).unwrap();
         store.0.lock().unwrap().insert("root".into(), EntryGrant { workspace: "root".into(), root: canonical.clone(), path: canonical, directory: true });
@@ -1079,7 +1239,8 @@ mod tests {
         assert_eq!(first.entries.len(),200);
         assert_eq!(first.next_offset,Some(200));
         assert!(first.entries.iter().all(|e| !e.name.starts_with('.') && e.name != "loop"));
-        let last = list_at(&store,"root",10_000).unwrap();
+        let last = list_page(&store, "root", 10_000, Some(first.listing_id)).unwrap();
+        assert_eq!(first.listing_id, last.listing_id);
         assert_eq!(last.entries.len(),1);
         assert_eq!(last.next_offset,None);
         let refreshed = list_at(&store,"root",0).unwrap();
@@ -1088,6 +1249,40 @@ mod tests {
         fs::remove_file(dir.join("note-00000.md")).unwrap();
         list_at(&store, "root", 0).unwrap();
         assert!(!store.0.lock().unwrap().contains_key(&first.entries[0].token));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn changed_or_evicted_listings_never_append_an_unrelated_page() {
+        let dir = temp();
+        for i in 0..=PAGE_SIZE { fs::write(dir.join(format!("note-{i:05}.md")), b"x").unwrap(); }
+        let store = WorkspaceStore::default();
+        let root = register_workspace(&store, dir.clone(), "main").unwrap();
+        let first = list_page(&store, &root.token, 0, None).unwrap();
+        let next = list_page(&store, &root.token, PAGE_SIZE, Some(first.listing_id)).unwrap();
+        assert_eq!(next.listing_id, first.listing_id);
+        assert_eq!(next.entries[0].name, "note-00200.md");
+
+        fs::write(dir.join("00.md"), b"x").unwrap();
+        // Simulate a directory timestamp change even on a filesystem with coarse timestamps.
+        Arc::get_mut(&mut store.2.lock().unwrap()[0]).unwrap().modified = Some(std::time::UNIX_EPOCH);
+        let restarted = list_page(&store, &root.token, PAGE_SIZE, Some(first.listing_id)).unwrap();
+        assert_ne!(restarted.listing_id, first.listing_id);
+        assert_eq!(restarted.entries[0].name, "00.md");
+        assert_eq!(restarted.entries[1].token, first.entries[0].token);
+        let tail = list_page(&store, &root.token, PAGE_SIZE, Some(restarted.listing_id)).unwrap();
+        assert_eq!(tail.entries.len(), 2);
+        assert_eq!(tail.entries[0].token, first.entries[PAGE_SIZE - 1].token);
+
+        fs::remove_file(dir.join("00.md")).unwrap();
+        store.2.lock().unwrap().clear();
+        let fresh = list_page(&store, &root.token, PAGE_SIZE, Some(restarted.listing_id)).unwrap();
+        assert_ne!(fresh.listing_id, restarted.listing_id);
+        assert_eq!(fresh.entries[0].name, "note-00000.md");
+        assert!(store.grant(&restarted.entries[0].token).is_err());
+        let last = list_page(&store, &root.token, PAGE_SIZE, Some(fresh.listing_id)).unwrap();
+        assert_eq!(last.entries[0].name, "note-00200.md");
+        release_for(&store, &root.token, "main").unwrap();
+        assert!(store.2.lock().unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

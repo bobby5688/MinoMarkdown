@@ -23,7 +23,7 @@ describe('right-click menus (T105)', () => {
   const views = ['visual', 'preview', 'source', 'pdf'] as const
   const every: MenuEntry[][] = []
   for (const kind of kinds) for (const view of views) for (const editable of [true, false]) for (const selection of [true, false]) for (const link of [null, 'https://example.com']) for (const flag of [true, false]) {
-    every.push(bodyMenu({ view, kind, editable, selection, link, saved: flag, ai: flag, folders: flag }))
+    for (const annotate of [true, false]) every.push(bodyMenu({ annotate, view, kind, editable, selection, link, saved: flag, ai: flag, folders: flag }))
   }
   for (const [index, count] of [[0, 1], [0, 3], [2, 3]]) for (const saved of [true, false]) every.push(tabMenu({ index, count, saved, active: index === 0, kind: 'markdown' }))
   for (const directory of [true, false]) for (const root of [true, false]) every.push(entryMenu({ directory, root, roots: 2 }))

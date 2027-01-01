@@ -3,6 +3,8 @@ import { ToggleRow } from './settingsControls'
 import { useRemoteViewing, type RemoteViewing } from '../remoteViewing'
 import type { Language } from '../i18n'
 import './RemoteSettings.css'
+import { translate } from '../i18n'
+import { isWindows } from '../../core/platform'
 
 /**
  * The Phone Viewing page (T142). It loads only when opened, so its English text lives here and not in the app
@@ -64,7 +66,12 @@ function when(seconds: number, language: Language) {
   return seconds > 0 ? new Date(seconds * 1000).toLocaleString(language, { dateStyle: 'medium', timeStyle: 'short' }) : '—'
 }
 
-export function RemoteSettings({ language }: { language: Language }) {
+/** Windows has no phone viewing yet (`windowsWords.ts` holds the sentence). */
+export function RemoteSettings(props: Parameters<typeof RemoteViewingSettings>[0]) {
+  return isWindows ? <div className="settings-section-heading"><small>{translate('NO_PHONE', props.language)}</small></div> : <RemoteViewingSettings {...props} />
+}
+
+function RemoteViewingSettings({ language }: { language: Language }) {
   return <RemoteSettingsView language={language} remote={useRemoteViewing()} />
 }
 

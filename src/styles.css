@@ -82,6 +82,8 @@ button svg, summary svg { width: 16px; height: 16px; flex: none; stroke-width: 1
 .search-hit span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .file-tree { flex: 1; min-height: 0; padding: 6px 0; overflow: auto; }
 .tree-entry { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; border: 0; border-left: 2px solid transparent; padding: 0 12px; color: var(--secondary); background: transparent; text-align: left; font-size: 13px; white-space: nowrap; }
+/* The row height is fixed. Off-screen files can skip layout and paint while remaining keyboard targets. */
+.tree-entry { content-visibility: auto; contain-intrinsic-block-size: 32px; }
 .tree-entry:hover { background: var(--hover); color: var(--text); }
 .tree-entry[aria-selected="true"] { border-left-color: var(--accent); background: var(--selected); color: var(--text); }
 .tree-chevron { display: flex; align-items: center; justify-content: center; width: 14px; height: 16px; flex: none; color: var(--muted); }

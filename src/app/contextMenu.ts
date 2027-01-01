@@ -34,6 +34,7 @@ export type BodyContext = {
   view: BodyView
   kind: DocumentKind
   /** False in reading mode and in read-only views. */
+  annotate?: boolean
   editable: boolean
   selection: boolean
   /** The address of a link under the pointer. */
@@ -77,6 +78,10 @@ export function bodyMenu(context: BodyContext): MenuEntry[] {
       ...(editable && view !== 'pdf' && view !== 'preview' ? [item('cut'), item('copy'), item('paste')] : [item('copy')]),
       ...(view === 'visual' ? [item('copy-markdown'), item('copy-plain')] : []),
       separator,
+      ...(context.annotate && (view === 'preview' || view === 'visual') && saved && !editable && kind === 'markdown' ? [
+        submenu('reading-mark', ['yellow', 'green', 'blue', 'pink'].map(color => item('mark-' + color))),
+        item('mark-note'), separator,
+      ] : []),
       ...(visualEditing ? [
         submenu('format', [...inlineFormats.map((id) => item(id)), separator, item('format-link'), separator, item('format-clear')]),
         submenu('paragraph', paragraphItems()),

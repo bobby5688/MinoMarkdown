@@ -143,7 +143,7 @@ mod tests {
         // Text, source and PDF files are documents too (T81).
         for name in ["novel.txt", "config.yaml", "manual.pdf", "drawing.svg", "scan.bmp"] { assert!(kind_for(&root.join(name)) == Some(Kind::Document), "{name}"); }
         assert!(kind_for(&root.join("photo.PNG")) == Some(Kind::Image) && kind_for(&root.join("a.psd")).is_none());
-        std::os::unix::fs::symlink(&md, root.join("link.md")).unwrap();
+        crate::fs::test_link(&md, root.join("link.md")).unwrap();
         let store = IntentStore::default();
         assert!(enqueue(&store,md.clone(),false,"main"));
         assert!(!enqueue(&store,md.clone(),false,"main"));
@@ -153,7 +153,7 @@ mod tests {
         let nested = root.join("notes"); fs::create_dir(&nested).unwrap();
         assert!(enqueue(&store,nested.clone(),true,"main"));
         assert!(!enqueue(&store,nested.clone(),true,"main"));
-        std::os::unix::fs::symlink(&nested,root.join("linked-folder")).unwrap();
+        crate::fs::test_link(&nested,root.join("linked-folder")).unwrap();
         assert!(!enqueue(&store,root.join("linked-folder"),true,"main"));
         assert_eq!(store.queue.lock().unwrap().get("main").unwrap().len(),2);
         // An image opened from Finder or by its path is a document to show; a dropped one may go into the document in front (T155).

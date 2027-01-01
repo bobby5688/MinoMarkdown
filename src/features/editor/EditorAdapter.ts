@@ -1,4 +1,5 @@
 import { Crepe, CrepeFeature } from '@milkdown/crepe'
+import { imageBlockSchema } from '@milkdown/kit/component/image-block'
 import { insertImageCommand } from '@milkdown/kit/preset/commonmark'
 import { callCommand, getMarkdown, insert } from '@milkdown/kit/utils'
 import { commandsCtx, editorViewCtx, inputRulesCtx, nodeViewCtx, prosePluginsCtx, remarkStringifyOptionsCtx } from '@milkdown/kit/core'
@@ -18,6 +19,7 @@ import { rewriteImageUrls } from '../export/snapshot'
 import { rewriteImageUrlsAsync } from '../../core/markdown/analysisClient'
 import { safeTextHandler } from './markdownStringify'
 import { literalLinkHandler, withLiteralLinks } from './literalLinks'
+import { withImageAlt } from './imageBlock'
 import { htmlNodeView } from './htmlFragments'
 import { renderMermaidPreview } from '../diagrams/mermaid'
 import { remarkDemoteCurrencyPlugin } from './mathEditor'
@@ -26,9 +28,11 @@ import { alertsPlugin } from './alerts'
 import { htmlLayoutPlugin } from './htmlLayout'
 import { focusPlugin } from './focus'
 import { CREPE_INLINE_MATH_RULE, STRICT_INLINE_MATH_RULE } from '../../core/markdown/math'
+import { protectedFragments } from '../../core/markdown/compatibility'
 import { GFM_OPTIONS } from '../../core/markdown/gfm'
 import { MILKDOWN_STRIKE_MARKER, STRICT_STRIKE_RULE } from './tildes'
 import { isAssetUrl, relativeFromAssetUrl } from './assetUrl'
+import { commandHeld } from '../../core/platform'
 import { findKey, findPlugin, setFind } from './find'
 import { replacementFor, type FindOptions } from './findText'
 import { duplicateBlock, moveBlock } from './blockCommands'
@@ -128,6 +132,7 @@ export class EditorAdapter {
       ctx.set(remarkGFMPlugin.options.key, GFM_OPTIONS)
       ctx.update(prosePluginsCtx, (plugins) => plugins.concat(findPlugin, numericColumnsPlugin, alertsPlugin, htmlLayoutPlugin, focusPlugin, proseKeymap({ 'Alt-ArrowUp': moveBlock(-1), 'Alt-ArrowDown': moveBlock(1), 'Mod-Shift-d': duplicateBlock })))
       ctx.update(linkSchema.key, withLiteralLinks)
+      ctx.update(imageBlockSchema.key, withImageAlt)
       // Raw HTML in a known subset is drawn (see htmlFragments.ts); the node keeps its source untouched.
       ctx.update(nodeViewCtx, (views) => views.concat([['html', (node) => htmlNodeView(String(node.attrs.value ?? ''), assetKeyOf())]]))
       ctx.update(remarkStringifyOptionsCtx, (options) => ({
@@ -571,8 +576,8 @@ export class EditorAdapter {
     if (anchor) {
       event.preventDefault()
       event.stopPropagation()
-      // While reading, a plain click follows the link as in a book viewer; while editing it takes ⌘.
-      if (event.metaKey || this.readOnly) this.onLinkOpen?.(anchor.getAttribute('href') ?? '')
+      // While reading, a plain click follows the link as in a book viewer; while editing it takes ⌘ (Ctrl on Windows).
+      if (commandHeld(event) || this.readOnly) this.onLinkOpen?.(anchor.getAttribute('href') ?? '')
     }
   }
 
@@ -684,6 +689,13 @@ export class EditorAdapter {
       if (element instanceof HTMLElement) element.scrollIntoView({ block: 'start' })
       if (!this.composing) view.focus()
     })
+  }
+
+  /** Synchronous so the editor cannot accept changes before the round-trip check. */
+  fragmentsSurvived(expected: string[]): boolean {
+    if (expected.length === 0) return true
+    try { return JSON.stringify(protectedFragments(this.getMarkdown())) === JSON.stringify(expected) }
+    catch { return false }
   }
 
   /** The document as Markdown. Serializing walks the whole document, so the text is kept until the document changes (T93). */

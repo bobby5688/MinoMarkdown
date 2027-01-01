@@ -83,6 +83,8 @@ pub async fn export_pdf(app: AppHandle, window: WebviewWindow, html: String, tit
 }
 
 fn export_pdf_blocking(app: &AppHandle, window: &WebviewWindow, html: String, title: &str, paper: &str, page_size: &str) -> Result<Option<String>, String> {
+    // Said before the user is asked where to save a file that cannot be made.
+    if cfg!(not(target_os = "macos")) { return Err("UNSUPPORTED_PLATFORM".into()); }
     // Refused before the user is asked where to save; `render` checks again for its other caller.
     check_page(&html)?;
     paper_color(paper)?;
@@ -458,6 +460,7 @@ mod mac {
 }
 
 #[cfg(not(target_os = "macos"))]
+#[allow(dead_code)]
 mod mac {
     use std::path::{Path, PathBuf};
     use std::time::Duration;

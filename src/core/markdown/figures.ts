@@ -1,4 +1,5 @@
 import type { Element, Node, Root, Text } from './hast'
+import { splitImageScale } from './imageScale'
 
 type ElementContent = Node
 
@@ -15,8 +16,10 @@ export function rehypeFigures(options: { captions: boolean }) {
         const element = child as Element
         const image = element.tagName === 'p' ? soleImage(element) : null
         if (!image) { visit(element); return element }
-        const caption = String(image.properties?.title ?? '').trim() || String(image.properties?.alt ?? '').trim()
-        const children: ElementContent[] = [image]
+        // The size the editor wrote after the description is not part of it.
+        const alt = splitImageScale(String(image.properties?.alt ?? '')).text
+        const caption = String(image.properties?.title ?? '').trim() || alt.trim()
+        const children: ElementContent[] = [{ ...image, properties: { ...image.properties, alt } }]
         if (options.captions && caption) children.push({ type: 'element', tagName: 'figcaption', properties: {}, children: [{ type: 'text', value: caption }] })
         return { type: 'element', tagName: 'figure', properties: { className: ['mino-figure'] }, children }
       })

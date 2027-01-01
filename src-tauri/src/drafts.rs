@@ -5,7 +5,9 @@ use crate::fs::app_data::ensure_dir;
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "macos"))]
 use std::fs::OpenOptions;
-use std::{collections::HashMap, fs::{self, File}, io::Write, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Mutex}};
+use std::{collections::HashMap, fs, io::Write, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Mutex}};
+#[cfg(target_os = "macos")]
+use std::fs::File;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 const MAX_DOCUMENT: usize = crate::file_kinds::MAX_TEXT_BYTES as usize;
@@ -52,7 +54,7 @@ fn write_sync(path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|_| "IO_ERROR".into())
 }
 #[cfg(not(target_os = "macos"))]
-fn sync_dir(path: &Path) -> Result<(), String> { File::open(path).and_then(|f| f.sync_all()).map_err(|_| "IO_ERROR".into()) }
+fn sync_dir(path: &Path) -> Result<(), String> { crate::fs::sync_directory(path).map_err(|_| "IO_ERROR".into()) }
 #[cfg(any(test, not(target_os = "macos")))]
 fn snapshots(folder: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(folder) else { return vec![] };
@@ -158,7 +160,11 @@ fn write_retaining(root: &Path, draft_id: &str, name: &str, target_path: Option<
         Ok(())
     })();
     if result.is_err() { let _ = fs::remove_dir_all(&staging); }
-    else { for old in snapshots(&folder).into_iter().skip(KEEP_SNAPSHOTS) { let _ = fs::remove_dir_all(old); } }
+    else {
+        // What an interrupted write left behind, as on macOS.
+        for name in existing.iter().filter(|name| name.starts_with(".staging-")) { let _ = fs::remove_dir_all(folder.join(name)); }
+        for old in snapshots(&folder).into_iter().skip(KEEP_SNAPSHOTS) { let _ = fs::remove_dir_all(old); }
+    }
     result
     }
 }
@@ -631,7 +637,7 @@ mod tests {
         let root = temp(); let id = "draft-12345678";
         write_at(&root,id,"note",None,None,"body",vec![]).unwrap();
         fs::write(snapshots(&root.join(id))[0].join("document.md"), b"corrupted body").unwrap();
-        let listed = macos_read::list(&root).unwrap();
+        let listed = list_all(&root).unwrap();
         assert_eq!((listed.len(), listed[0].snapshots), (1, 1));
         fs::remove_dir_all(root).unwrap();
     }
@@ -653,7 +659,6 @@ mod tests {
         assert!(!valid_id("../escape"));
         fs::remove_dir_all(root).unwrap();
     }
-    #[cfg(unix)]
     #[test]
     fn snapshot_reader_rejects_replaced_manifest_and_oversized_body() {
         let root = temp(); let id = "draft-12345678";
@@ -661,9 +666,9 @@ mod tests {
         let snapshot = snapshots(&root.join(id)).remove(0);
         let manifest = snapshot.join("manifest.json");
         fs::rename(&manifest, root.join("outside.json")).unwrap();
-        std::os::unix::fs::symlink(root.join("outside.json"), &manifest).unwrap();
+        crate::fs::test_link(root.join("outside.json"), &manifest).unwrap();
         assert_eq!(read_snapshot(&snapshot).err().as_deref(), Some("CORRUPT_DRAFT"));
-        fs::remove_file(manifest).unwrap();
+        crate::fs::test_unlink(&manifest);
         fs::rename(root.join("outside.json"), snapshot.join("manifest.json")).unwrap();
         fs::File::options().write(true).open(snapshot.join("document.md")).unwrap().set_len(MAX_DOCUMENT as u64 + 1).unwrap();
         assert_eq!(read_snapshot(&snapshot).err().as_deref(), Some("CORRUPT_DRAFT"));

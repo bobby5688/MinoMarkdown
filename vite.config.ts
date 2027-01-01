@@ -44,23 +44,26 @@ function fontBudget(): Plugin {
 // The window appears only after the entry chunk has run, so what it holds is paid for at every launch.
 // The editor, the source editor, PDF.js, Mermaid and KaTeX load when a document needs them; an import that
 // pulls one of them back into the entry chunk, or lets the chunk outgrow its budget, fails the build (T98).
-// 622,951 bytes when the budget was set (T104), plus a tenth.
-export const ENTRY_BUDGET_BYTES = 685_000
-const ENTRY_FORBIDDEN = /node_modules\/(?:@codemirror|@lezer|@milkdown|prosemirror-[a-z]+|katex|mermaid|pdfjs-dist)\//
+// Count the final code after Vite has inserted dynamic-import preload information.
+export const ENTRY_BUDGET_BYTES = 550_000
+const ENTRY_FORBIDDEN = /node_modules\/(?:@codemirror|@lezer|@milkdown|prosemirror-[a-z]+|katex|mermaid|pdfjs-dist|remark-parse|micromark)\//
 function entryBudget(): Plugin {
   return {
     name: 'entry-budget',
     apply: 'build',
-    generateBundle(_options, bundle) {
-      for (const [file, chunk] of Object.entries(bundle)) {
-        if (chunk.type !== 'chunk' || !chunk.isEntry) continue
-        // A style sheet leaves an empty module behind; only code counts.
-        const heavy = Object.keys(chunk.modules).filter((id) => ENTRY_FORBIDDEN.test(id) && !/\.css(?:\?|$)/.test(id))
-        if (heavy.length) this.error(`${file}: the entry chunk must not contain ${heavy[0]} (and ${heavy.length - 1} more); import it lazily`)
-        const bytes = new TextEncoder().encode(chunk.code).length
-        if (bytes > ENTRY_BUDGET_BYTES) this.error(`${file}: the entry chunk is ${bytes} bytes, over its budget of ${ENTRY_BUDGET_BYTES}`)
-        this.info(`entry chunk: ${bytes} bytes of ${ENTRY_BUDGET_BYTES}`)
-      }
+    generateBundle: {
+      order: 'post',
+      handler(_options, bundle) {
+        for (const [file, chunk] of Object.entries(bundle)) {
+          if (chunk.type !== 'chunk' || !chunk.isEntry) continue
+          // A style sheet leaves an empty module behind; only code counts.
+          const heavy = Object.keys(chunk.modules).filter((id) => ENTRY_FORBIDDEN.test(id) && !/\.css(?:\?|$)/.test(id))
+          if (heavy.length) this.error(`${file}: the entry chunk must not contain ${heavy[0]} (and ${heavy.length - 1} more); import it lazily`)
+          const bytes = new TextEncoder().encode(chunk.code).length
+          if (bytes > ENTRY_BUDGET_BYTES) this.error(`${file}: the entry chunk is ${bytes} bytes, over its budget of ${ENTRY_BUDGET_BYTES}`)
+          this.info(`entry chunk: ${bytes} bytes of ${ENTRY_BUDGET_BYTES}`)
+        }
+      },
     },
   }
 }
@@ -86,7 +89,8 @@ export default defineConfig({
   worker: { format: 'es', plugins: () => [workerWithoutDom()] },
   // The package's `browser` build decodes entities with `document.createElement`, which does not exist in a
   // worker: the analysis worker then failed while loading and every analysis ran on the main thread (T77).
-  resolve: { alias: [{ find: /^decode-named-character-reference$/, replacement: new URL('./node_modules/decode-named-character-reference/index.js', import.meta.url).pathname }] },
+  // On Windows the pathname of a file URL has a slash before the drive letter.
+  resolve: { alias: [{ find: /^decode-named-character-reference$/, replacement: new URL('./node_modules/decode-named-character-reference/index.js', import.meta.url).pathname.replace(/^\/(?=[A-Za-z]:)/, '') }] },
   clearScreen: false,
   server: { host: '127.0.0.1', port: 1420, strictPort: true },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
