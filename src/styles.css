@@ -581,6 +581,9 @@ button svg, summary svg { width: 16px; height: 16px; flex: none; stroke-width: 1
 .file-tree .tree-header .icon-button svg { width: 14px; height: 14px; }
 .tree-root + .tree-root { margin-top: 6px; }
 .sidebar-heading h2 { flex: 1; }
+/* A button with a word in it, such as Shelf and Notes, as quiet as the icons beside it. */
+.sidebar-heading button:not(.icon-button) { border: 0; border-radius: 6px; padding: 4px 8px; background: transparent; color: var(--ui-secondary); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.sidebar-heading button:not(.icon-button):hover { background: var(--hover); color: var(--ui-text); }
 .ai-key-missing { border: 0; padding: 0; background: none; color: var(--danger); font: inherit; text-decoration: underline; cursor: pointer; }
 
 /* Text, source and table files (T83, T85). A source file or a table gets the full width of its pane. */
