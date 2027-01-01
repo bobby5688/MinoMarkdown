@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react'
 import { usePanZoom } from './panZoom'
 import './ImageView.css'
+import { wording } from '../../core/platform'
 
 /** What the app's menu asks of the view: ⌘+ and ⌘− zoom, ⌘0 fits the picture to the window again. */
 export type ImageHandle = { zoom(action: 'zoom-in' | 'zoom-out' | 'zoom-reset'): void }
@@ -24,7 +25,7 @@ const PIXEL_ZOOM = 4
  * actual size. `src` is loaded as an `<img>` and nothing else, so an SVG can neither run script nor load anything.
  */
 export default function ImageView({ src, name, englishText, register }: { src: string; name: string; englishText: boolean; register: (handle: ImageHandle | null) => void }) {
-  const t = (text: string) => englishText ? english[text] ?? text : text
+  const t = (text: string) => wording.text(englishText ? english[text] ?? text : text, englishText)
   const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
   const { stage, content, fitted, percent, place, fit, step, handlers } = usePanZoom(src, { margin: [48, 48], maxFit: 1, bounded: true, ignore: '.image-bar' })

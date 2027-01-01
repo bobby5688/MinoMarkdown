@@ -596,6 +596,6 @@ button svg, summary svg { width: 16px; height: 16px; flex: none; stroke-width: 1
    otherwise the sidebar heading, otherwise the tab bar. `window-overlay` is off in full screen, where they are hidden. */
 .window-overlay { --traffic-room: 84px; }
 .window-overlay .file-controls { padding-left: var(--traffic-room); }
-.window-overlay .app-shell:not(:has(.file-controls)) .document-sidebar .sidebar-heading { padding-left: var(--traffic-room); }
-.window-overlay .app-shell:not(:has(.file-controls)):not(:has(.document-sidebar)) .document-tabbar { padding-left: var(--traffic-room); }
+.window-overlay .app-shell:not(:has(.file-controls)) :is(.document-sidebar, .shelf-panel) .sidebar-heading { padding-left: var(--traffic-room); }
+.window-overlay .app-shell:not(:has(.file-controls)):not(:has(.document-sidebar, .shelf-panel)) .document-tabbar { padding-left: var(--traffic-room); }
 [data-tauri-drag-region] { -webkit-user-select: none; user-select: none; }

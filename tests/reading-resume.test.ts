@@ -38,6 +38,7 @@ test('restoring waits for book typography and tab switching keeps the full parag
   const workspace = { desktop: true, reader: { current: reader }, readingPlaces: { current: readingPlaces },
     document: { id: 1, token: 'token', revision: 'rev' }, ai: { available: false },
     documentScroller: () => source, hasSessionScroll: () => readingPlaces.has(1), setVolume: vi.fn(),
+    settings: { language: 'zh-CN' },
   } as unknown as DocumentWorkspace
   const render = () => act(async () => root.render(createElement(Reader, { workspace })))
   try {

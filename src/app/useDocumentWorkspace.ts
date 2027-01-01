@@ -1450,7 +1450,7 @@ export function useDocumentWorkspace() {
     catch (error) {
       if (String(error) !== 'UNENCODABLE') throw error
       const encoding = documentRef.current.encoding ?? ''
-      const agreed = window.confirm(translateWith(encoding ? '内容里有原编码（{encoding}）无法表示的字符。\n要把这个文件改存为 UTF-8 吗？' : '内容里有原编码无法表示的字符。\n要把这个文件改存为 UTF-8 吗？', settingsRef.current.language, { encoding }))
+      const agreed = await askFirst(translateWith(encoding ? '内容里有原编码（{encoding}）无法表示的字符。\n要把这个文件改存为 UTF-8 吗？' : '内容里有原编码无法表示的字符。\n要把这个文件改存为 UTF-8 吗？', settingsRef.current.language, { encoding }))
       if (!agreed) throw new Error('UNENCODABLE')
       return invoke<T>(command, { ...args, assets: await assets(), forceUtf8: true })
     }
@@ -1474,11 +1474,20 @@ export function useDocumentWorkspace() {
     void invoke<DraftSummary[]>('list_drafts').then(setDrafts).catch((error: unknown) => setStatus(errorText(error)))
   }
 
+  /**
+   * Asks a yes-or-no question; no answer counts as no. In the app `window.confirm` returns a promise (the dialog
+   * plugin replaces it), which an `if` always takes for a yes, so nothing but this may call it.
+   */
+  async function askFirst(question: string): Promise<boolean> {
+    if (!desktop) return window.confirm(question)
+    try { return await invoke<boolean>('ask_first', { question }) } catch { return false }
+  }
+
   async function canProceed(finalizeDiscard = false): Promise<boolean> {
     if (busyRef.current) { noteBusy(); return false }
     if (!isDirty(sessionRef.current)) { pendingDiscardDraftId.current = null; return true }
     pendingDiscardDraftId.current = null
-    if (!desktop) return window.confirm(translateStatus('当前修改尚未保存。确定放弃修改吗？', settingsRef.current.language))
+    if (!desktop) return askFirst(translateStatus('当前修改尚未保存。确定放弃修改吗？', settingsRef.current.language))
     try {
       const action = await invoke<UnsavedAction>('choose_unsaved_action')
       const allowed = await mayLeaveDocument(action, saveDocument)
@@ -1865,7 +1874,7 @@ export function useDocumentWorkspace() {
     const target = entry ?? selectedEntry
     if (!target) return
     const question = translateWith(target.directory ? '将文件夹“{name}”及其中的所有内容移到废纸篓？' : '将“{name}”移到废纸篓？', settingsRef.current.language, { name: target.name })
-    if (!window.confirm(question)) return
+    if (!await askFirst(question)) return
     try {
       // Rust names the sidebar entries and open documents at or inside the entry by token; the frontend never sees
       // paths. A file asks too: a tab may show it without having been opened from the sidebar.
@@ -2442,7 +2451,8 @@ export function useDocumentWorkspace() {
     const session = active ? sessionRef.current : tabsRef.current.find((tab) => tab.key === key)?.session
     const dirty = session ? isDirty(session) : false
     const question = translateWith(dirty ? '将“{name}”移到废纸篓？未保存的修改会一并丢弃。' : '将“{name}”移到废纸篓？', settingsRef.current.language, { name: note.name })
-    if (!window.confirm(question)) return
+    if (!await askFirst(question)) return
+    if (busyRef.current || closingTabsRef.current) { noteBusy(); return }
     try { await invoke('trash_document', { token: note.token }) }
     catch (error) { setStatus(errorText(error)); return }
     await closeTrashed(key, note)
@@ -2899,7 +2909,7 @@ export function useDocumentWorkspace() {
   // An image document is loaded by the webview itself, through the asset scheme and the grant's key (T155).
   const imageSrc = document.kind !== 'image' ? null : document.assetKey ? documentImageUrl(document.assetKey, document.revision) : previewImage.current || null
   const registerImage = (handle: ImageHandle | null) => { imageView.current = handle }
-  return useStableFunctions({ imageSrc, registerImage, volume, setVolume, shelfOpen, setShelfOpen, openRecent, notesHost, notesOpen, setNotesOpen, writeClipboard, reader, readingPlaces, readerReady, documentScroller, hasSessionScroll: () => scrollPositions.current.has(document.id), dirty, remoteState, openSettings, openBodyMenu, openTabMenu, openEntryMenu, openRootMenu, documentRename, setDocumentRename, confirmDocumentRename, updateSettings, activeEntryToken: document.entryToken, findCapped, queueFind, plain, isPdf, tableView, setTableView, pdfBridge, pdfPages: pdfPages?.id === document.id ? pdfPages.pages : null, selectedDirectory, previewPartial, ai, panel, setPanel, defaultApp, systemFonts, loadSystemFonts, pickStyle, toggleDayNight, latinLayout, style, sourceDark, reading, setReading, lightbox, setLightbox, openImageFromClick, findOptions, findRegexBlocked, setFindOptions, scheduleDerivedRefresh, wordCounts, openSearchHit, runWorkspaceSearch, searchQuery, searchState, setSearchQuery, goToOutlineItem, outlineItems, notice, setNotice, activeConflict, showDiskDiff, useDiskVersion, saveConflictCopyAs, refreshDrafts, diskDiff, setDiskDiff, findOpen, findQuery, setFindQuery, replaceText, setReplaceText, findCount, runFind, findStep, replaceOne, replaceEvery, closeFind, tablePicker, setTablePicker, activeTabKey, adapter, applyLink, busy, checkRoundTrip, chooseWorkspace, closeTabs, closeWorkspace, createEntry, desktop, detachTab, discardDraft, document, draftPreview, drafts, draftsOpen, editorHost, exportPage, exportSnapshotMD, flushSourceText, imageAltOpen, imageAltText, imageInput, imageInputAction, linkHref, linkOpen, loadChildren, newDocument, newEntryName, newEntryType, onPreviewClick, onAnswerClick, openDocument, openPath, openTablePickerFromToolbar, openWorkspaceEntry, persistenceLabel, previewDraft, previewHtml, previewPending, previewRoot, recoverDraft, renameEntry, moveEntry, renameName, renaming, reorderTabs, saveDocument, selectSample, selectedEntry, session, sessionRef, setDraftsOpen, setImageAltOpen, setImageAltText, setLinkHref, setLinkOpen, setNewEntryName, setNewEntryType, setRenameName, setRenaming, setSelectedDirectory, setSelectedEntry, setSettingsOpen, setSettingsTab, setSourceView, setStatus, settings, settingsOpen, settingsTab, sidebarOpen, sourceEditor, sourceView: sourceShown, status, switchTab, switchToSource, switchToVisual, t, tabDragRef, tabs, toggleDirectory, toolbar, trashEntry, tree, updateSession, workspaces }, STABLE_EXCEPT)
+  return useStableFunctions({ askFirst, imageSrc, registerImage, volume, setVolume, shelfOpen, setShelfOpen, openRecent, notesHost, notesOpen, setNotesOpen, writeClipboard, reader, readingPlaces, readerReady, documentScroller, hasSessionScroll: () => scrollPositions.current.has(document.id), dirty, remoteState, openSettings, openBodyMenu, openTabMenu, openEntryMenu, openRootMenu, documentRename, setDocumentRename, confirmDocumentRename, updateSettings, activeEntryToken: document.entryToken, findCapped, queueFind, plain, isPdf, tableView, setTableView, pdfBridge, pdfPages: pdfPages?.id === document.id ? pdfPages.pages : null, selectedDirectory, previewPartial, ai, panel, setPanel, defaultApp, systemFonts, loadSystemFonts, pickStyle, toggleDayNight, latinLayout, style, sourceDark, reading, setReading, lightbox, setLightbox, openImageFromClick, findOptions, findRegexBlocked, setFindOptions, scheduleDerivedRefresh, wordCounts, openSearchHit, runWorkspaceSearch, searchQuery, searchState, setSearchQuery, goToOutlineItem, outlineItems, notice, setNotice, activeConflict, showDiskDiff, useDiskVersion, saveConflictCopyAs, refreshDrafts, diskDiff, setDiskDiff, findOpen, findQuery, setFindQuery, replaceText, setReplaceText, findCount, runFind, findStep, replaceOne, replaceEvery, closeFind, tablePicker, setTablePicker, activeTabKey, adapter, applyLink, busy, checkRoundTrip, chooseWorkspace, closeTabs, closeWorkspace, createEntry, desktop, detachTab, discardDraft, document, draftPreview, drafts, draftsOpen, editorHost, exportPage, exportSnapshotMD, flushSourceText, imageAltOpen, imageAltText, imageInput, imageInputAction, linkHref, linkOpen, loadChildren, newDocument, newEntryName, newEntryType, onPreviewClick, onAnswerClick, openDocument, openPath, openTablePickerFromToolbar, openWorkspaceEntry, persistenceLabel, previewDraft, previewHtml, previewPending, previewRoot, recoverDraft, renameEntry, moveEntry, renameName, renaming, reorderTabs, saveDocument, selectSample, selectedEntry, session, sessionRef, setDraftsOpen, setImageAltOpen, setImageAltText, setLinkHref, setLinkOpen, setNewEntryName, setNewEntryType, setRenameName, setRenaming, setSelectedDirectory, setSelectedEntry, setSettingsOpen, setSettingsTab, setSourceView, setStatus, settings, settingsOpen, settingsTab, sidebarOpen, sourceEditor, sourceView: sourceShown, status, switchTab, switchToSource, switchToVisual, t, tabDragRef, tabs, toggleDirectory, toolbar, trashEntry, tree, updateSession, workspaces }, STABLE_EXCEPT)
 }
 
 export type DocumentWorkspace = ReturnType<typeof useDocumentWorkspace>

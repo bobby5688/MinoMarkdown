@@ -1,3 +1,4 @@
+import { readerText } from '../readerWords'
 import { useEffect, useState } from 'react'
 import { ListenBar } from './ListenBar'
 import { isWindows } from '../../core/platform'
@@ -12,6 +13,7 @@ import { trackPosition } from '../../features/reading/progress'
 import type { DocumentWorkspace } from '../useDocumentWorkspace'
 
 export default function Reader({ workspace: w }: { workspace: DocumentWorkspace }) {
+  const t = readerText(w.settings.language)
   const { documentScroller, hasSessionScroll, reader, readingPlaces, desktop, document: doc } = w
   const appearanceReady = useVolume(w)
   const token = doc.token
@@ -75,8 +77,8 @@ export default function Reader({ workspace: w }: { workspace: DocumentWorkspace 
     {desktop && isWindows && <ListenBar w={w} page={page} />}
     <Notebook w={w} page={page} report={setError} />
     {w.ai.available && w.ai.config.enabled && <Bilingual w={w} page={page} />}
-    {desktop && <button onClick={() => w.setShelfOpen(!w.shelfOpen)}>书架</button>}
-    {back ? <button onClick={back}>返回提问处</button> : <button onClick={() => reader.current.reset?.()}>从头阅读</button>}
-    {error && <button role="alert" onClick={() => setError('')}>{error} ×</button>}
+    {desktop && <button onClick={() => w.setShelfOpen(!w.shelfOpen)}>{t('书架')}</button>}
+    {back ? <button onClick={back}>{t('返回提问处')}</button> : <button onClick={() => reader.current.reset?.()}>{t('从头阅读')}</button>}
+    {error && <button role="alert" onClick={() => setError('')}>{t(error)} ×</button>}
   </div>
 }

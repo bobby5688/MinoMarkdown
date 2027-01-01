@@ -17,7 +17,7 @@ export function chapters(page: Passage[]) {
   const groups: Section[] = []
   for (const block of page) {
     if (!groups.length || /^H[1-6]$/.test(block.node.tagName)) {
-      groups.push({ title: block.title || '正文', blocks: [] })
+      groups.push({ title: block.title, blocks: [] })
     }
     groups.at(-1)!.blocks.push(block)
   }

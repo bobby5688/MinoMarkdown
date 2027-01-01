@@ -535,6 +535,17 @@ pub async fn choose_unsaved_action(app: AppHandle, window: WebviewWindow, save_f
     })
 }
 
+/// The page's yes-or-no questions. `window.confirm` can't ask them: the dialog plugin replaces it with a function
+/// that returns a promise, which an `if` always takes for a yes.
+#[tauri::command]
+pub async fn ask_first(app: AppHandle, window: WebviewWindow, question: String) -> Result<bool, String> {
+    crate::require_workspace_window(&window)?;
+    let (ok, cancel) = if crate::native_menu::english() { ("OK", "Cancel") } else { ("好", "取消") };
+    Ok(app.dialog().message(question).title("Mino")
+        .buttons(MessageDialogButtons::OkCancelCustom(ok.into(), cancel.into()))
+        .blocking_show())
+}
+
 #[tauri::command]
 pub async fn open_document(app: AppHandle, window: WebviewWindow, store: State<'_, DocumentStore>) -> Result<Option<OpenDocument>, String> {
     crate::require_workspace_window(&window)?;

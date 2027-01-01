@@ -26,6 +26,7 @@ What changed in Mino for the people who use it, by version. Versions follow [Sem
 
 - With a Chinese input method, the Return that takes a candidate no longer sends an unfinished question; the find, rename, new file, link and settings fields are fixed too.
 - Editing and saving a document no longer loses the description of an image on a line of its own (`![Chart](a.png)` was written as `![1.00](a.png)`). A resized image is written as `![Chart|0.50](a.png)`. A description already replaced by `1.00` cannot be recovered, but is no longer shown as a caption.
+- Mino asks before it moves a file to the Trash or saves it as UTF-8 instead. In the app it used to go ahead without asking, and moving a file to the Trash discarded unsaved changes with it.
 - A font an export cannot read is no longer embedded as a web page (Tauri answers an unknown path with the entry page).
 
 ## 1.1.0 — 2026-11-21

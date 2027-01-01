@@ -1,3 +1,4 @@
+import { readerText } from '../readerWords'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -8,14 +9,16 @@ import { firstLine, queueFor, sleepTimer, type SpeechEvent } from '../../feature
 import { player, type Playback } from '../../features/reading/player'
 
 export function ListenBar({ w, page }: { w: DocumentWorkspace; page: Passage[] }) {
+  const t = readerText(w.settings.language)
   const [open, setOpen] = useState(false)
   return <>
-    <button aria-pressed={open} onMouseDown={e => e.preventDefault()} onClick={() => setOpen(!open)}>朗读</button>
+    <button aria-pressed={open} onMouseDown={e => e.preventDefault()} onClick={() => setOpen(!open)}>{t('朗读')}</button>
     {open && <Controls w={w} page={page} close={() => setOpen(false)} />}
   </>
 }
 
 function Controls({ w, page, close }: { w: DocumentWorkspace; page: Passage[]; close: () => void }) {
+  const t = readerText(w.settings.language)
   const { reader, documentScroller, document: { token } } = w
   const queue = useMemo(() => queueFor(page), [page])
   const [state, setState] = useState<Playback>({ index: 0, mode: 'idle' })
@@ -91,28 +94,28 @@ function Controls({ w, page, close }: { w: DocumentWorkspace; page: Passage[]; c
     setFollow(true)
     current.play(i)
   }
-  return <div className="reading-selection speech-controls" role="group" aria-label="离线朗读" onMouseDown={e => {
+  return <div className="reading-selection speech-controls" role="group" aria-label={t('离线朗读')} onMouseDown={e => {
     if ((e.target as HTMLElement).tagName === 'BUTTON') e.preventDefault()
   }}>
-    {voices === null ? '正在读取本机语音…' : !voices.length ? '未找到可用的 Windows 本机桌面语音' : !queue.length ? '没有可朗读的正文' : <>
-      <select aria-label="本机语音" onChange={e => { options.current.voice = e.target.selectedIndex }}>
+    {voices === null ? t('正在读取本机语音…') : !voices.length ? t('未找到可用的 Windows 本机桌面语音') : !queue.length ? t('没有可朗读的正文') : <>
+      <select aria-label={t('本机语音')} onChange={e => { options.current.voice = e.target.selectedIndex }}>
         {voices.map((name, i) => <option key={i}>{name}</option>)}
       </select>
-      <select aria-label="语速" defaultValue="0" onChange={e => { options.current.rate = Number(e.target.value) }}>
-        {[-4, -2, 0, 2, 4, 6].map(rate => <option value={rate} key={rate}>{rate ? '语速 ' + (rate > 0 ? '+' : '') + rate : '正常语速'}</option>)}
+      <select aria-label={t('语速')} defaultValue="0" onChange={e => { options.current.rate = Number(e.target.value) }}>
+        {[-4, -2, 0, 2, 4, 6].map(rate => <option value={rate} key={rate}>{rate ? t('语速') + ' ' + (rate > 0 ? '+' : '') + rate : t('正常语速')}</option>)}
       </select>
-      <select aria-label="睡眠定时" value={minutes} onChange={e => { const n = Number(e.target.value); timer(n); setMinutes(n) }}>
-        {[0, 5, 15, 30, 60].map(n => <option value={n} key={n}>{n ? n + ' 分钟' : '不定时'}</option>)}
+      <select aria-label={t('睡眠定时')} value={minutes} onChange={e => { const n = Number(e.target.value); timer(n); setMinutes(n) }}>
+        {[0, 5, 15, 30, 60].map(n => <option value={n} key={n}>{n ? t('{n} 分钟', { n }) : t('不定时')}</option>)}
       </select>
-      {!active ? <button disabled={!ready} onClick={start}>从这里开始</button> : <>
-        <button disabled={state.index === 0} onClick={() => current.play(state.index - 1)}>上句</button>
-        <button onClick={current.toggle}>{state.mode === 'playing' ? '暂停' : '继续'}</button>
-        <button disabled={state.index + 1 >= queue.length} onClick={() => current.play(state.index + 1)}>下句</button>
-        <button onClick={() => { current.stop(); timer(0); setMinutes(0) }}>停止</button>
-        {!follow && <button onClick={() => setFollow(true)}>回到朗读处</button>}
+      {!active ? <button disabled={!ready} onClick={start}>{t('从这里开始')}</button> : <>
+        <button disabled={state.index === 0} onClick={() => current.play(state.index - 1)}>{t('上句')}</button>
+        <button onClick={current.toggle}>{t(state.mode === 'playing' ? '暂停' : '继续')}</button>
+        <button disabled={state.index + 1 >= queue.length} onClick={() => current.play(state.index + 1)}>{t('下句')}</button>
+        <button onClick={() => { current.stop(); timer(0); setMinutes(0) }}>{t('停止')}</button>
+        {!follow && <button onClick={() => setFollow(true)}>{t('回到朗读处')}</button>}
       </>}
-      {state.error && <span role="alert">{state.error}</span>}
+      {state.error && <span role="alert">{t(state.error)}</span>}
     </>}
-    <button onClick={close} aria-label="关闭朗读">×</button>
+    <button onClick={close} aria-label={t('关闭朗读')}>×</button>
   </div>
 }

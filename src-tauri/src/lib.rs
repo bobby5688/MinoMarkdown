@@ -367,6 +367,7 @@ pub fn run() {
             documents::release_document,
             documents::claim_document,
             documents::choose_unsaved_action,
+            documents::ask_first,
             documents::check_document_revision,
             documents::read_disk_version,
             documents::reload_document,

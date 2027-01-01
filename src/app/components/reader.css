@@ -10,6 +10,7 @@
 .notes-export { position: absolute; inset: 4px; overflow: auto; padding: 12px; background: var(--sidebar); z-index: 5; }
 .notes-export pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: 13px; }
 .reading-side button[aria-pressed=true] { color: var(--accent); background: var(--hover); }
+.shelf-panel { border-left: 0; border-right: 1px solid var(--line); }
 .reading-side .book-title { font-weight: 600; text-align: left; }
 .book-appearance { padding: 10px 16px; }
 .book-appearance label { display: block; padding: 4px 0; }

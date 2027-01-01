@@ -25,6 +25,7 @@ test('read-only bilingual panel shares passage indexes, restores scroll and neve
   const cleanup = trackPosition(source, page, reader, true, async () => null, save, vi.fn())
   const translatePassage = vi.fn(async () => '<img src=x>译文').mockRejectedValueOnce(new Error('AI_NETWORK'))
   const w = {
+    settings: { language: 'zh-CN' },
     document: { draftId: 'doc', revision: '1' }, notesHost: { current: host }, reader: { current: reader },
     documentScroller: () => source, ai: { config: { ...disabledConfig, enabled: true, consented: true },
       translations: { current: new Map() }, translatePassage },

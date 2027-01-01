@@ -39,7 +39,7 @@ export function App() {
           <EditorBody workspace={controller} />
           <FloatingControls workspace={controller} />
           {reading && controller.document.kind === 'markdown' && (!controller.document.token || controller.dirty)
-            && <small className="reader-unsaved">保存文档后可划线批注</small>}
+            && <small className="reader-unsaved">{t('保存文档后可划线批注')}</small>}
           {reading && controller.document.kind === 'markdown' && controller.document.token && !controller.sourceView && !controller.dirty
             && controller.readerReady === controller.document.id && !controller.previewPartial && !controller.previewPending
             && <Suspense fallback={null}><Reader key={controller.document.id + ':' + controller.document.token + ':' + controller.document.revision} workspace={controller} /></Suspense>}

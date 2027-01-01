@@ -1,3 +1,5 @@
+import { readerText } from '../readerWords'
+import { isImeKey } from '../ime'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { NoteExport } from './NoteExport'
 import { createPortal } from 'react-dom'
@@ -7,6 +9,7 @@ import { selectionMatch, type Match, type Passage } from '../../features/reading
 import { filterRows, rebind, colors, newMark, paintNotes, resolveNotes, type Book, type Color, type Note } from '../../features/reading/annotations'
 
 export function Notebook({ w, page, report }: { w: DocumentWorkspace; page: Passage[]; report: (message: string) => void }) {
+  const t = readerText(w.settings.language)
   const { reader, document: { token, revision }, desktop } = w
   const [book, setBook] = useState<Book | null>(null)
   const [blocked, setBlocked] = useState(false)
@@ -27,7 +30,7 @@ export function Notebook({ w, page, report }: { w: DocumentWorkspace; page: Pass
       setBlocked(false)
     } catch (e) {
       if (String(e).includes('CONFIRM_DOCUMENT')) setBlocked(true)
-      else report('批注读取失败，原记录已保留')
+      else report(t('批注读取失败，原记录已保留'))
     }
   }
   useEffect(() => { void reload() }, [token])
@@ -43,9 +46,9 @@ export function Notebook({ w, page, report }: { w: DocumentWorkspace; page: Pass
       window.getSelection()?.removeAllRanges()
     } catch (e) {
       if (String(e).includes('CONFLICT')) {
-        report('批注已变更，已重新读取。请核对后再保存')
+        report(t('批注已变更，已重新读取。请核对后再保存'))
         await reload(book.changed)
-      } else report('批注未保存，请检查存储空间或缩短内容')
+      } else report(t('批注未保存，请检查存储空间或缩短内容'))
     } finally { saving.current = false }
   }
   function put(note: Note) {
@@ -75,64 +78,64 @@ export function Notebook({ w, page, report }: { w: DocumentWorkspace; page: Pass
     document.addEventListener('selectionchange', update)
     return () => document.removeEventListener('selectionchange', update)
   }, [page, w.documentScroller, report])
-  if (blocked) return <button onClick={() => void reload(true)}>原文有变化，确认是同一文档并查看旧批注</button>
+  if (blocked) return <button onClick={() => void reload(true)}>{t('原文有变化，确认是同一文档并查看旧批注')}</button>
   if (!book) return null
   const visible = filterRows(rows, filter, query)
   const close = () => { w.setNotesOpen(false); toggle.current?.focus() }
   return <>
-    <button ref={toggle} aria-pressed={w.notesOpen} onClick={() => w.setNotesOpen(!w.notesOpen)}>批注 {rows.length}</button>
+    <button ref={toggle} aria-pressed={w.notesOpen} onClick={() => w.setNotesOpen(!w.notesOpen)}>{t('批注')} {rows.length}</button>
     {w.notesOpen && w.notesHost.current && createPortal(
-      <aside className="outline-panel reading-side" aria-label="阅读批注" onKeyDown={e => { if (e.key === 'Escape') close() }}>
+      <aside className="outline-panel reading-side" aria-label={t('阅读批注')} onKeyDown={e => { if (e.key === 'Escape' && !isImeKey(e)) close() }}>
         <div className="sidebar-heading">
-          <button onClick={() => { close(); w.updateSettings({ showOutline: true }) }}>大纲</button>
-          <strong>批注 {visible.length}</strong>
-          <button aria-label="关闭批注" onClick={close}>×</button>
+          <button onClick={() => { close(); w.updateSettings({ showOutline: true }) }}>{t('大纲')}</button>
+          <strong>{t('批注')} {visible.length}</strong>
+          <button aria-label={t('关闭批注')} onClick={close}>×</button>
         </div>
         <div className="note-filters">
-          <input type="search" aria-label="搜索摘录或批注" placeholder="搜索摘录或批注" value={query} onChange={e => setQuery(e.target.value)} />
-          <select value={filter} aria-label="颜色筛选" onChange={e => setFilter(e.target.value)}>
-            <option value="">全部</option>
-            {Object.entries(colors).map(([color, name]) => <option key={color} value={color}>{name}</option>)}
+          <input type="search" aria-label={t('搜索摘录或批注')} placeholder={t('搜索摘录或批注')} value={query} onChange={e => setQuery(e.target.value)} />
+          <select value={filter} aria-label={t('颜色筛选')} onChange={e => setFilter(e.target.value)}>
+            <option value="">{t('全部')}</option>
+            {Object.entries(colors).map(([color, name]) => <option key={color} value={color}>{t(name)}</option>)}
           </select>
         </div>
         <div className="note-rows">
-          {!visible.length && <p>{rows.length ? '没有匹配的批注' : '选中正文，添加划线或批注。'}</p>}
+          {!visible.length && <p>{t(rows.length ? '没有匹配的批注' : '选中正文，添加划线或批注。')}</p>}
           {visible.map(({ item, match }) => <section key={item.id}>
-            <strong>{match ? match.block.title || '正文' : '待重新定位'}</strong>
-            <button className="note-quote" disabled={!match} data-mark={item.color} title={colors[item.color]}
+            <strong>{match ? match.block.title || t('正文') : t('待重新定位')}</strong>
+            <button className="note-quote" disabled={!match} data-mark={item.color} title={t(colors[item.color])}
               onClick={() => match?.block.node.scrollIntoView({ block: 'center' })}>{item.quote}</button>
             {item.note && <p>{item.note}</p>}
-            <button onClick={() => setDraft(item)}>编辑</button>
+            <button onClick={() => setDraft(item)}>{t('编辑')}</button>
             <button onMouseDown={e => e.preventDefault()} onClick={() => {
-              if (!selection) return report('请先在正文中选中新的范围')
+              if (!selection) return report(t('请先在正文中选中新的范围'))
               setDraft(rebind(item, selection, revision))
-            }}>重新定位</button>
-            <button onClick={() => { if (window.confirm('删除这条划线和批注？')) void save(book.items.filter(n => n.id !== item.id)) }}>删除</button>
+            }}>{t('重新定位')}</button>
+            <button onClick={async () => { if (await w.askFirst(t('删除这条划线和批注？'))) void save(book.items.filter(n => n.id !== item.id)) }}>{t('删除')}</button>
           </section>)}
         </div>
         <div className="note-actions">
           <NoteExport w={w} rows={rows} visible={visible} report={report} />
-          <button onClick={() => { setDraft(null); void reload(book.changed) }}>刷新</button>
-          <button disabled={!rows.length} onClick={() => { if (window.confirm('删除这篇文档的所有批注和摘录？此操作无法撤销。')) void save([]) }}>清空批注</button>
+          <button onClick={() => { setDraft(null); void reload(book.changed) }}>{t('刷新')}</button>
+          <button disabled={!rows.length} onClick={async () => { if (await w.askFirst(t('删除这篇文档的所有批注和摘录？此操作无法撤销。'))) void save([]) }}>{t('清空批注')}</button>
         </div>
       </aside>, w.notesHost.current)}
-    {selection && !draft && <div role="toolbar" className="reading-selection" aria-label="选区操作" onMouseDown={e => e.preventDefault()}>
-      {Object.entries(colors).map(([color, label]) => <button key={color} data-mark={color} aria-label={label + '划线'} title={label + '划线'} onClick={() => mark(color)}>{label[0]}</button>)}
-      <button onClick={() => mark('note')}>批注</button>
-      <button onClick={() => void w.writeClipboard(reader.current.selected?.() ?? '').catch(() => report('复制失败'))}>复制</button>
+    {selection && !draft && <div role="toolbar" className="reading-selection" aria-label={t('选区操作')} onMouseDown={e => e.preventDefault()}>
+      {Object.entries(colors).map(([color, label]) => <button key={color} data-mark={color} aria-label={t(label + '划线')} title={t(label + '划线')} onClick={() => mark(color)}>{t(label)[0]}</button>)}
+      <button onClick={() => mark('note')}>{t('批注')}</button>
+      <button onClick={() => void w.writeClipboard(reader.current.selected?.() ?? '').catch(() => report(t('复制失败')))}>{t('复制')}</button>
       {w.ai.available && w.ai.config.enabled && <button onClick={() => {
         if (!w.ai.config.consented) w.ai.toggleOpen()
         else { w.ai.setOpen(true); void w.ai.runSelection('explain') }
-      }}>解释</button>}
+      }}>{t('解释')}</button>}
     </div>}
-    {draft && <div role="dialog" className="reading-draft" aria-label="编辑批注" onKeyDown={e => { if (e.key === 'Escape') setDraft(null) }}>
+    {draft && <div role="dialog" className="reading-draft" aria-label={t('编辑批注')} onKeyDown={e => { if (e.key === 'Escape' && !isImeKey(e)) setDraft(null) }}>
       <q>{draft.quote}</q>
-      <textarea autoFocus aria-label="我的批注" maxLength={16000} value={draft.note} onChange={e => setDraft({ ...draft, note: e.target.value })} />
-      <select aria-label="划线颜色" value={draft.color} onChange={e => setDraft({ ...draft, color: e.target.value as Color })}>
-        {Object.entries(colors).map(([color, name]) => <option key={color} value={color}>{name}</option>)}
+      <textarea autoFocus aria-label={t('我的批注')} maxLength={16000} value={draft.note} onChange={e => setDraft({ ...draft, note: e.target.value })} />
+      <select aria-label={t('划线颜色')} value={draft.color} onChange={e => setDraft({ ...draft, color: e.target.value as Color })}>
+        {Object.entries(colors).map(([color, name]) => <option key={color} value={color}>{t(name)}</option>)}
       </select>
-      <button onClick={() => setDraft(null)}>取消</button>
-      <button onClick={() => put(draft)}>保存批注</button>
+      <button onClick={() => setDraft(null)}>{t('取消')}</button>
+      <button onClick={() => put(draft)}>{t('保存批注')}</button>
     </div>}
   </>
 }

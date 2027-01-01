@@ -3,6 +3,8 @@ import { wording } from '../core/platform'
 export type Language = 'zh-CN' | 'en-US'
 
 const english: Record<string, string> = {
+  "书架": "Shelf", "批注": "Notes", "保存文档后可划线批注": "Save the document to highlight and annotate it",
+  "回答来源": "Sources of the answer", "无法定位": "can't be located", "查看原文": "Show in Document",
   "默认打开 Markdown 文件": "Open Markdown Files by Default",
   "设为默认应用": "Make Default",
   "已是默认应用": "Default app",

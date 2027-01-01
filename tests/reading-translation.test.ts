@@ -14,7 +14,7 @@ function sections(html: string) {
 test('only the selected chapter and visible prose are sent in order after confirmation', async () => {
   const groups = sections('<p>intro</p><h2>A</h2><p data-note="private">文 <em>字</em> <code>secret</code> <a href="file:///private">label</a><span class="katex">secret</span></p>'
     + '<pre><code>hidden</code></pre><p><a href="/private">/private</a></p><p>https://example.com</p><p><math>private</math></p><h2>A</h2><p>other</p>')
-  expect(groups.map(g => g.title)).toEqual(['正文', 'A', 'A'])
+  expect(groups.map(g => g.title)).toEqual(['', 'A', 'A'])
   const session = translationQueue(groups[1], new Map(), '1', config, 'English')
   const send = vi.fn(async (text: string) => text)
   expect(session.rows.map(r => r.text)).toEqual(['A', '文 字 label'])

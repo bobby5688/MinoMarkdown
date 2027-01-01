@@ -37,14 +37,14 @@ function Answer({ turn, workspace: w }: { turn: AiTurn; workspace: DocumentWorks
       : text ? <div className="ai-text ai-text-plain">{text}{turn.status === 'streaming' && <i className="ai-caret" aria-hidden="true" />}</div>
       : turn.status === 'streaming' && !turn.progress ? <p className="ai-progress" role="status">{t('正在思考…')}</p> : null}
     {turn.status === 'cancelled' && <p className="ai-note">{t('已停止。')}</p>}
-    {!!numbers.length && <div className="ai-actions" aria-label="回答来源">{numbers.map(n => {
+    {!!numbers.length && <div className="ai-actions" aria-label={t('回答来源')}>{numbers.map(n => {
       const bridge = w.reader.current
       const ref = reading && bridge.page && bridge.jump && citedSource(turn.references ?? [], n, { revision: w.document.revision, page: bridge.page })
-      if (!ref) return <span key={n}>[{n}] 无法定位</span>
+      if (!ref) return <span key={n}>[{n}] {t('无法定位')}</span>
       return <button type="button" key={n} onClick={() => {
         const current = w.reader.current
         if (current.page && citedSource(turn.references ?? [], n, { revision: w.document.revision, page: current.page })) current.jump?.(ref.index)
-      }}>查看原文 [{n}]</button>
+      }}>{t('查看原文')} [{n}]</button>
     })}</div>}
     {turn.error && <p className="ai-error" role="alert">{t(turn.error)}</p>}
     {turn.note && <p className="ai-note">{t(turn.note)}</p>}
