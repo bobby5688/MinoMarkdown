@@ -570,24 +570,24 @@ describe('AI assistant', () => {
     state.selection = { selection: '原文', before: '', after: '' }
     await run(() => ai().runSelection('rewrite'))
     const answer = ai().turns[1]
-    act(() => ai().insertAnswer(answer, 'replace'))
+    await act(() => ai().insertAnswer(answer, 'replace'))
     expect(inserted).toEqual([['**译文**\n\n图alert(1) 结束 粗', 'replace']])
     expect(status).toEqual(['已用回答替换选中的文字，可撤销'])
-    act(() => ai().insertAnswer(answer, 'after'))
+    await act(() => ai().insertAnswer(answer, 'after'))
     expect(inserted[1]).toEqual(['**译文**\n\n图alert(1) 结束 粗', 'after'])
     expect(status[1]).toBe('已把回答插入文档，可撤销')
     for (const [, markdown] of inserted) expect(markdown).not.toMatch(/<|!\[|https?:/)
     // Reading mode refuses the change; the hook says how to start editing.
     state.insertError = new Error('READING_MODE')
-    act(() => ai().insertAnswer(answer, 'replace'))
+    await act(() => ai().insertAnswer(answer, 'replace'))
     expect(status[2]).toBe('阅读模式下不能修改文档，按 ⌘⇧R 开始编辑。')
     state.insertError = new Error('EDITOR_NOT_READY')
-    act(() => ai().insertAnswer(answer, 'after'))
+    await act(() => ai().insertAnswer(answer, 'after'))
     expect(status[3]).toBe('当前无法插入，请先把光标放到文档中。')
     expect(inserted.length).toBe(2)
     // Nothing is inserted for an answer that is empty once sanitized.
     state.insertError = null
-    act(() => ai().insertAnswer({ ...answer, text: ' <br>\n![](x.png) ' }, 'after'))
+    await act(() => ai().insertAnswer({ ...answer, text: ' <br>\n![](x.png) ' }, 'after'))
     expect(inserted.length).toBe(2)
     expect(status.length).toBe(4)
   })

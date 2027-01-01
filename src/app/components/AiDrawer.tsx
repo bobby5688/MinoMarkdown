@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { citedNumbers, citedSource } from '../../features/ai/citations'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowUp, Copy, CornerDownLeft, Eraser, RefreshCw, Replace, Square, X, FilePlus2 } from 'lucide-react'
 import { PaneResizer } from './PaneResizer'
 import { AI_MAX, AI_MIN } from '../readingSettings'
@@ -53,6 +54,7 @@ export function ModelPicker({ workspace: w }: { workspace: DocumentWorkspace }) 
 
 function Answer({ turn, workspace: w }: { turn: AiTurn; workspace: DocumentWorkspace }) {
   const { ai, reading, setStatus, t } = w
+  const numbers = useMemo(() => turn.references?.length && turn.html ? citedNumbers(turn.html) : [], [turn.html, turn.references])
   const finished = turn.status === 'done' || turn.status === 'cancelled'
   // While the answer arrives its text comes from the stream, so each piece renders this answer and nothing else.
   const text = useSyncExternalStore(ai.stream.subscribe, () => turn.status === 'streaming' ? ai.stream.get(turn.id) : undefined) ?? turn.text
@@ -67,6 +69,15 @@ function Answer({ turn, workspace: w }: { turn: AiTurn; workspace: DocumentWorks
       : text ? <div className="ai-text ai-text-plain">{text}{turn.status === 'streaming' && <i className="ai-caret" aria-hidden="true" />}</div>
       : turn.status === 'streaming' && !turn.progress ? <p className="ai-progress" role="status">{t('正在思考…')}</p> : null}
     {turn.status === 'cancelled' && <p className="ai-note">{t('已停止。')}</p>}
+    {!!numbers.length && <div className="ai-actions" aria-label="回答来源">{numbers.map(n => {
+      const bridge = w.reader.current
+      const ref = reading && bridge.page && bridge.jump && citedSource(turn.references ?? [], n, { revision: w.document.revision, page: bridge.page })
+      if (!ref) return <span key={n}>[{n}] 无法定位</span>
+      return <button type="button" key={n} onClick={() => {
+        const current = w.reader.current
+        if (current.page && citedSource(turn.references ?? [], n, { revision: w.document.revision, page: current.page })) current.jump?.(ref.index)
+      }}>查看原文 [{n}]</button>
+    })}</div>}
     {turn.error && <p className="ai-error" role="alert">{t(turn.error)}</p>}
     {turn.note && <p className="ai-note">{t(turn.note)}</p>}
     {finished && turn.text && <div className="ai-actions">

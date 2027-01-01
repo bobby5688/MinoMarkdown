@@ -18,7 +18,24 @@ struct EntryGrant { workspace: String, root: PathBuf, path: PathBuf, directory: 
 #[derive(Default)]
 /// The entries, and for each open folder the windows that show it: one grant serves every window that opens
 /// the same folder, and it ends when the last of them closes it.
-pub struct WorkspaceStore(Mutex<HashMap<String, EntryGrant>>, Mutex<HashMap<String, HashSet<String>>>);
+pub struct WorkspaceStore(
+    Mutex<HashMap<String, EntryGrant>>,
+    Mutex<HashMap<String, HashSet<String>>>,
+    Mutex<Vec<Arc<Listing>>>,
+);
+
+/// A continuation is valid only for the same sorted directory listing. It never grants access.
+struct Listing {
+    id: u64,
+    token: String,
+    directory: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    children: Vec<(String, PathBuf, bool)>,
+}
+
+static NEXT_LISTING: AtomicU64 = AtomicU64::new(1);
+const MAX_CACHED_ENTRIES: usize = 50_000;
+
 impl WorkspaceStore {
     /// The entry a token was issued for; an unknown token is out of scope.
     fn grant(&self, token: &str) -> Result<EntryGrant, String> {
@@ -38,7 +55,7 @@ pub struct WorkspaceRoot { token: String, name: String }
 pub struct WorkspaceEntry { token: String, name: String, directory: bool }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChildrenPage { entries: Vec<WorkspaceEntry>, next_offset: Option<usize> }
+pub struct ChildrenPage { listing_id: u64, entries: Vec<WorkspaceEntry>, next_offset: Option<usize> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit { token: String, name: String, path: String, line: usize, snippet: String, occurrence: usize }
@@ -286,12 +303,10 @@ fn checked_path(grant: &EntryGrant) -> Result<PathBuf, String> {
     if !canonical.starts_with(&grant.root) { return Err("OUT_OF_SCOPE".into()); }
     Ok(canonical)
 }
-fn list_at(store: &WorkspaceStore, token: &str, offset: usize) -> Result<ChildrenPage, String> {
-    let grant = store.grant(token)?;
-    if !grant.directory { return Err("OUT_OF_SCOPE".into()); }
-    let directory = checked_path(&grant)?;
+
+fn scan_directory(token: &str, directory: &Path, modified: Option<std::time::SystemTime>) -> Result<Listing, String> {
     let mut children = Vec::new();
-    for entry in fs::read_dir(&directory).map_err(|_| "PERMISSION_DENIED")? {
+    for entry in fs::read_dir(directory).map_err(|_| "PERMISSION_DENIED")? {
         let entry = entry.map_err(|_| "IO_ERROR")?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if ignored(&name) { continue; }
@@ -303,32 +318,91 @@ fn list_at(store: &WorkspaceStore, token: &str, offset: usize) -> Result<Childre
     }
     // Folders first, then by name without regard to case; the lowercase names are made once, not for every comparison (T100).
     children.sort_by_cached_key(|(name, _, directory)| listing_order(name, *directory));
-    let total = children.len();
-    let current_paths: HashSet<_> = children.iter().map(|(_, path, directory)| (path.clone(), *directory)).collect();
-    let page = children.into_iter().skip(offset).take(PAGE_SIZE).collect::<Vec<_>>();
-    let mut entries = Vec::with_capacity(page.len());
-    let mut map = store.0.lock().map_err(|_| "IO_ERROR")?;
+    Ok(Listing {
+        id: NEXT_LISTING.fetch_add(1, Ordering::Relaxed),
+        token: token.to_owned(),
+        directory: directory.to_owned(),
+        modified,
+        children,
+    })
+}
+
+fn prune_missing(map: &mut HashMap<String, EntryGrant>, grant: &EntryGrant, listing: &Listing) {
+    let directory = listing.directory.as_path();
+    let current_paths: HashSet<_> = listing.children.iter().map(|(_, path, directory)| (path.as_path(), *directory)).collect();
     let stale_directories = map.values().filter(|entry| {
-        entry.workspace == grant.workspace && entry.directory && entry.path.parent() == Some(directory.as_path()) && !current_paths.contains(&(entry.path.clone(), true))
+        entry.workspace == grant.workspace && entry.directory && entry.path.parent() == Some(directory) && !current_paths.contains(&(entry.path.as_path(), true))
     }).map(|entry| entry.path.clone()).collect::<Vec<_>>();
     map.retain(|_, entry| {
         if entry.workspace != grant.workspace { return true; }
         if stale_directories.iter().any(|path| entry.path.starts_with(path)) { return false; }
-        entry.path.parent() != Some(directory.as_path()) || current_paths.contains(&(entry.path.clone(), entry.directory))
+        entry.path.parent() != Some(directory) || current_paths.contains(&(entry.path.as_path(), entry.directory))
     });
-    let mut existing = HashMap::new();
-    for (token, entry) in map.iter() {
-        if entry.workspace == grant.workspace {
-            existing.insert((entry.path.clone(), entry.directory), token.clone());
+}
+
+fn list_page(store: &WorkspaceStore, token: &str, offset: usize, listing_id: Option<u64>) -> Result<ChildrenPage, String> {
+    let grant = store.grant(token)?;
+    if !grant.directory { return Err("OUT_OF_SCOPE".into()); }
+    let directory = checked_path(&grant)?;
+    let modified = fs::metadata(&directory).and_then(|meta| meta.modified()).ok();
+    let cached = if offset == 0 { None } else {
+        store.2.lock().map_err(|_| "IO_ERROR")?.iter().find(|item| {
+            Some(item.id) == listing_id && item.token == token && item.directory == directory && item.modified == modified
+        }).cloned()
+    };
+    // A change or eviction restarts at page one. The frontend replaces the old rows when the id changes.
+    let (listing, start) = match cached {
+        Some(listing) => (listing, offset),
+        None => (Arc::new(scan_directory(token, &directory, modified)?), 0),
+    };
+    let end = start.saturating_add(PAGE_SIZE).min(listing.children.len());
+    let page = listing.children.get(start..end).ok_or("INVALID_OFFSET")?;
+    let mut map = store.0.lock().map_err(|_| "IO_ERROR")?;
+    // The folder could have been moved or closed during the scan.
+    if map.get(token).is_none_or(|current| current.path != grant.path || current.workspace != grant.workspace) {
+        return Err("OUT_OF_SCOPE".into());
+    }
+    if start == 0 {
+        prune_missing(&mut map, &grant, &listing);
+        let mut cache = store.2.lock().map_err(|_| "IO_ERROR")?;
+        cache.retain(|item| item.token != token && map.contains_key(&item.token));
+        if listing.children.len() > PAGE_SIZE {
+            // Keep at least the current listing, even if a single directory exceeds the cache budget.
+            let mut total = listing.children.len() + cache.iter().map(|item| item.children.len()).sum::<usize>();
+            while total > MAX_CACHED_ENTRIES && !cache.is_empty() {
+                total -= cache.remove(0).children.len();
+            }
+            cache.push(listing.clone());
         }
     }
-    for (name, path, directory) in page {
-        let token = existing.get(&(path.clone(), directory)).cloned().unwrap_or_else(|| format!("entry-{}", NEXT_ENTRY.fetch_add(1, Ordering::Relaxed)));
-        map.insert(token.clone(), EntryGrant { workspace: grant.workspace.clone(), root: grant.root.clone(), path, directory });
-        entries.push(WorkspaceEntry { token, name, directory });
+    // Reuse grants issued by another window or by search, without cloning the entire workspace.
+    let mut existing = HashMap::with_capacity(page.len());
+    for (_, path, directory) in page {
+        existing.insert(path.clone(), (*directory, None));
     }
-    let next_offset = if offset + entries.len() < total { Some(offset + entries.len()) } else { None };
-    Ok(ChildrenPage { entries, next_offset })
+    for (key, entry) in map.iter() {
+        if entry.workspace == grant.workspace {
+            if let Some((directory, found)) = existing.get_mut(&entry.path) {
+                if *directory == entry.directory { *found = Some(key.clone()); }
+            }
+        }
+    }
+    let mut entries = Vec::with_capacity(page.len());
+    for (name, path, directory) in page {
+        let token = existing.remove(path).and_then(|(_, token)| token).unwrap_or_else(|| {
+            let key = format!("entry-{}", NEXT_ENTRY.fetch_add(1, Ordering::Relaxed));
+            map.insert(key.clone(), EntryGrant { workspace: grant.workspace.clone(), root: grant.root.clone(), path: path.clone(), directory: *directory });
+            key
+        });
+        entries.push(WorkspaceEntry { token, name: name.clone(), directory: *directory });
+    }
+    let next_offset = (end < listing.children.len()).then_some(end);
+    Ok(ChildrenPage { listing_id: listing.id, entries, next_offset })
+}
+
+#[cfg(test)]
+fn list_at(store: &WorkspaceStore, token: &str, offset: usize) -> Result<ChildrenPage, String> {
+    list_page(store, token, offset, None)
 }
 
 #[tauri::command]
@@ -392,9 +466,9 @@ pub(crate) fn workspace_path(store: &WorkspaceStore, token: &str) -> Result<Path
     checked_path(&grant)
 }
 #[tauri::command(async)]
-pub fn list_children(window: WebviewWindow, store: State<'_, WorkspaceStore>, directory_token: String, offset: usize) -> Result<ChildrenPage, String> {
+pub fn list_children(window: WebviewWindow, store: State<'_, WorkspaceStore>, directory_token: String, offset: usize, listing_id: Option<u64>) -> Result<ChildrenPage, String> {
     crate::require_workspace_window(&window)?;
-    list_at(&store, &directory_token, offset)
+    list_page(&store, &directory_token, offset, listing_id)
 }
 #[tauri::command(async)]
 pub fn open_workspace_document(window: WebviewWindow, workspace: State<'_, WorkspaceStore>, documents: State<'_, DocumentStore>, entry_token: String) -> Result<OpenDocument, String> {
@@ -421,6 +495,7 @@ fn release_for(store: &WorkspaceStore, token: &str, label: &str) -> Result<(), S
         windows.remove(token);
     }
     map.retain(|_, entry| entry.workspace != token);
+    store.2.lock().map_err(|_| "IO_ERROR")?.retain(|item| map.contains_key(&item.token));
     Ok(())
 }
 
@@ -1164,7 +1239,8 @@ mod tests {
         assert_eq!(first.entries.len(),200);
         assert_eq!(first.next_offset,Some(200));
         assert!(first.entries.iter().all(|e| !e.name.starts_with('.') && e.name != "loop"));
-        let last = list_at(&store,"root",10_000).unwrap();
+        let last = list_page(&store, "root", 10_000, Some(first.listing_id)).unwrap();
+        assert_eq!(first.listing_id, last.listing_id);
         assert_eq!(last.entries.len(),1);
         assert_eq!(last.next_offset,None);
         let refreshed = list_at(&store,"root",0).unwrap();
@@ -1173,6 +1249,40 @@ mod tests {
         fs::remove_file(dir.join("note-00000.md")).unwrap();
         list_at(&store, "root", 0).unwrap();
         assert!(!store.0.lock().unwrap().contains_key(&first.entries[0].token));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn changed_or_evicted_listings_never_append_an_unrelated_page() {
+        let dir = temp();
+        for i in 0..=PAGE_SIZE { fs::write(dir.join(format!("note-{i:05}.md")), b"x").unwrap(); }
+        let store = WorkspaceStore::default();
+        let root = register_workspace(&store, dir.clone(), "main").unwrap();
+        let first = list_page(&store, &root.token, 0, None).unwrap();
+        let next = list_page(&store, &root.token, PAGE_SIZE, Some(first.listing_id)).unwrap();
+        assert_eq!(next.listing_id, first.listing_id);
+        assert_eq!(next.entries[0].name, "note-00200.md");
+
+        fs::write(dir.join("00.md"), b"x").unwrap();
+        // Simulate a directory timestamp change even on a filesystem with coarse timestamps.
+        Arc::get_mut(&mut store.2.lock().unwrap()[0]).unwrap().modified = Some(std::time::UNIX_EPOCH);
+        let restarted = list_page(&store, &root.token, PAGE_SIZE, Some(first.listing_id)).unwrap();
+        assert_ne!(restarted.listing_id, first.listing_id);
+        assert_eq!(restarted.entries[0].name, "00.md");
+        assert_eq!(restarted.entries[1].token, first.entries[0].token);
+        let tail = list_page(&store, &root.token, PAGE_SIZE, Some(restarted.listing_id)).unwrap();
+        assert_eq!(tail.entries.len(), 2);
+        assert_eq!(tail.entries[0].token, first.entries[PAGE_SIZE - 1].token);
+
+        fs::remove_file(dir.join("00.md")).unwrap();
+        store.2.lock().unwrap().clear();
+        let fresh = list_page(&store, &root.token, PAGE_SIZE, Some(restarted.listing_id)).unwrap();
+        assert_ne!(fresh.listing_id, restarted.listing_id);
+        assert_eq!(fresh.entries[0].name, "note-00000.md");
+        assert!(store.grant(&restarted.entries[0].token).is_err());
+        let last = list_page(&store, &root.token, PAGE_SIZE, Some(fresh.listing_id)).unwrap();
+        assert_eq!(last.entries[0].name, "note-00200.md");
+        release_for(&store, &root.token, "main").unwrap();
+        assert!(store.2.lock().unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

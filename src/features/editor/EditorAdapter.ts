@@ -28,6 +28,7 @@ import { alertsPlugin } from './alerts'
 import { htmlLayoutPlugin } from './htmlLayout'
 import { focusPlugin } from './focus'
 import { CREPE_INLINE_MATH_RULE, STRICT_INLINE_MATH_RULE } from '../../core/markdown/math'
+import { protectedFragments } from '../../core/markdown/compatibility'
 import { GFM_OPTIONS } from '../../core/markdown/gfm'
 import { MILKDOWN_STRIKE_MARKER, STRICT_STRIKE_RULE } from './tildes'
 import { isAssetUrl, relativeFromAssetUrl } from './assetUrl'
@@ -688,6 +689,13 @@ export class EditorAdapter {
       if (element instanceof HTMLElement) element.scrollIntoView({ block: 'start' })
       if (!this.composing) view.focus()
     })
+  }
+
+  /** Synchronous so the editor cannot accept changes before the round-trip check. */
+  fragmentsSurvived(expected: string[]): boolean {
+    if (expected.length === 0) return true
+    try { return JSON.stringify(protectedFragments(this.getMarkdown())) === JSON.stringify(expected) }
+    catch { return false }
   }
 
   /** The document as Markdown. Serializing walks the whole document, so the text is kept until the document changes (T93). */

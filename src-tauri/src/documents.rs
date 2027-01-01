@@ -96,7 +96,7 @@ impl DocumentStore {
         paths
     }
 
-    fn release(&self, token: &str) -> Result<(), String> {
+    pub(crate) fn release(&self, token: &str) -> Result<(), String> {
         self.grants.lock().map_err(|_| "IO_ERROR")?.remove(token);
         Ok(())
     }
@@ -192,6 +192,14 @@ pub(crate) fn document_identity(store: &DocumentStore, token: &str) -> Result<(P
     Ok((grant.path, grant.kind))
 }
 
+pub(crate) fn reading_document(store: &DocumentStore, token: &str, label: &str) -> Result<(PathBuf, String), String> {
+    let grant = store.grant(token)?;
+    if grant.kind != DocumentKind::Markdown || grant.holder.as_deref() != Some(label) {
+        return Err("OUT_OF_SCOPE".into());
+    }
+    Ok((grant.path, grant.revision))
+}
+
 /// Where `path` is after `old` was renamed to `new`: itself, or a file inside a renamed folder. `None` when it is elsewhere.
 pub(crate) fn moved_path(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
     path.strip_prefix(old).ok().map(|rest| if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) })
@@ -255,7 +263,7 @@ pub struct OpenDocument {
     pub(crate) token: String,
     pub(crate) name: String,
     pub(crate) markdown: String,
-    revision: String,
+    pub(crate) revision: String,
     asset_key: String,
     /// `markdown`, `text`, `code` or `pdf`. A PDF has no text here; its bytes are read in ranges.
     pub(crate) kind: &'static str,
@@ -1106,6 +1114,13 @@ pub async fn export_html(app: AppHandle, window: WebviewWindow, html: String) ->
     Ok(Some(filename(&path)))
 }
 
+fn commit_note(store: &DocumentStore, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let _paths = PATHS.read().map_err(|_| "IO_ERROR")?;
+    let _write = SAVE_LOCK.lock().map_err(|_| "IO_ERROR")?;
+    not_shown(store, path)?;
+    commit_chosen_locked(path, bytes, &store.backups).map(|_| ())
+}
+
 /// A name the frontend may suggest for a note: one Markdown file name, no path.
 fn note_name(name: &str) -> bool {
     plain_file_name(name) && name.to_ascii_lowercase().ends_with(".md")
@@ -1126,7 +1141,7 @@ pub async fn save_note_beside(app: AppHandle, window: WebviewWindow, store: Stat
     if !markdown_path(&path) { return Err("UNSUPPORTED_FILE_TYPE".into()); }
     let parent = fs::canonicalize(path.parent().ok_or("INVALID_PATH")?).map_err(|_| "INVALID_PATH")?;
     let path = parent.join(path.file_name().ok_or("INVALID_PATH")?);
-    commit_chosen(&path, markdown.as_bytes(), &store.backups)?;
+    commit_note(&store, &path, markdown.as_bytes())?;
     Ok(Some(filename(&path)))
 }
 
@@ -1190,6 +1205,12 @@ mod tests {
         assert!(not_shown(&store, &shown).is_ok());
         hand_over(&store, &token, "workspace-2").unwrap();
         assert_eq!(not_shown(&store, &shown).err().as_deref(), Some("FILE_OPEN_ELSEWHERE"));
+        let alias = dir.join("alias.md");
+        fs::hard_link(&shown, &alias).unwrap();
+        for path in [&alias, &shown] {
+            assert_eq!(commit_note(&store, path, b"notes").unwrap_err(), "FILE_OPEN_ELSEWHERE");
+        }
+        assert_eq!(fs::read(&shown).unwrap(), b"a");
         assert!(not_shown(&store, &free).is_ok(), "a file that does not exist yet is free");
         fs::remove_dir_all(dir).unwrap();
     }

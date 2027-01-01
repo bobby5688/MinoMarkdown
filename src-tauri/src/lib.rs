@@ -18,6 +18,9 @@ mod system_fonts;
 mod file_kinds;
 mod text_encoding;
 mod positions;
+mod reading;
+#[cfg(windows)]
+mod speech;
 mod context_menu;
 mod pdf_export;
 #[cfg(windows)]
@@ -118,10 +121,27 @@ fn menu_chosen(app: &tauri::AppHandle, id: &str) {
     }
 }
 
+/// Route accelerators to their original webview even when focus changes before dispatch.
+#[cfg(windows)]
+fn dispatch_shortcut(app: &tauri::AppHandle, label: &str, id: &str) {
+    if app.get_webview_window(label).is_none() { return; }
+    match id {
+        "quit" | "new-window" | "preferences" => menu_chosen(app, id),
+        "close-tab" if label == windows::SETTINGS_WINDOW => windows::close_settings(app),
+        _ if is_workspace_window(label) => { let _ = app.emit_to(label, "menu-action", id); }
+        _ => {}
+    }
+}
+
 /// The shortcuts of the menu while the page has the keyboard, which is nearly always: WebView2 is another process, and
 /// the keys it gets never reach the message loop where Windows looks them up in the menu.
 #[cfg(windows)]
-unsafe fn menu_shortcuts(app: tauri::AppHandle, controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller) -> windows_core::Result<()> {
+fn shortcut_for_window(label: &str, id: &str) -> bool {
+    is_workspace_window(label) || (label == windows::SETTINGS_WINDOW && matches!(id, "close-tab" | "quit" | "new-window" | "preferences"))
+}
+
+#[cfg(windows)]
+unsafe fn menu_shortcuts(app: tauri::AppHandle, label: String, controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller) -> windows_core::Result<()> {
     use webview2_com::{AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS}};
     let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
@@ -130,13 +150,18 @@ unsafe fn menu_shortcuts(app: tauri::AppHandle, controller: &webview2_com::Micro
         if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN { return Ok(()); }
         args.VirtualKey(&mut key)?;
         let Some(id) = win32::menu_modifiers().and_then(|(shift, alt)| native_menu::for_key(key, shift, alt)) else { return Ok(()) };
+        if !shortcut_for_window(&label, id) { return Ok(()); }
         args.SetHandled(true)?;
         args.PhysicalKeyStatus(&mut status)?;
         // A key held down repeats; only zooming goes on with it.
         if status.WasKeyDown.as_bool() && !id.starts_with("zoom-") { return Ok(()); }
         // Not from inside the webview's own event, which the action may close.
         let handle = app.clone();
-        std::thread::spawn(move || { let app = handle.clone(); let _ = handle.run_on_main_thread(move || menu_chosen(&app, id)); });
+        let origin = label.clone();
+        tauri::async_runtime::spawn(async move {
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || dispatch_shortcut(&app, &origin, id));
+        });
         Ok(())
     }));
     controller.add_AcceleratorKeyPressed(&handler, &mut 0)
@@ -149,14 +174,14 @@ fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             // The browser's own keys would reload the page (Ctrl+R, F5) and lose what is not saved, or open its find
             // bar and print dialog in place of the app's.
             #[cfg(windows)]
-            let app = webview.app_handle().clone();
+            let (app, label) = (webview.app_handle().clone(), webview.label().to_owned());
             #[cfg(windows)]
             let _ = webview.with_webview(move |webview| unsafe {
                 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
                 use windows_core::Interface;
                 let settings = webview.controller().CoreWebView2().and_then(|view| view.Settings()).and_then(|settings| settings.cast::<ICoreWebView2Settings3>());
                 if let Ok(settings) = settings { let _ = settings.SetAreBrowserAcceleratorKeysEnabled(false); }
-                let _ = menu_shortcuts(app, &webview.controller());
+                let _ = menu_shortcuts(app, label, &webview.controller());
             });
             #[cfg(not(windows))]
             let _ = webview;
@@ -311,6 +336,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if !is_workspace_window(window.label()) { return; }
             if let tauri::WindowEvent::Destroyed = event {
+                #[cfg(windows)]
+                speech::close(window.label());
                 // A stream for a window that is gone would run to its end for nobody.
                 window.app_handle().state::<ai::AiState>().cancel_window(window.label());
                 // Its tabs are gone, so the files they showed may open elsewhere, and their grants end.
@@ -346,6 +373,14 @@ pub fn run() {
             documents::read_document_range,
             positions::get_reading_position,
             positions::set_reading_position,
+            #[cfg(windows)] speech::local_speech,
+            reading::reading_shelf,
+            reading::visit_book,
+            reading::open_book,
+            reading::update_book,
+            reading::reading_notes,
+            reading::reading_position,
+            reading::save_position,
             native_menu::set_menu_state,
             context_menu::show_context_menu,
             context_menu::reveal_in_finder,
@@ -442,6 +477,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::navigation_allowed;
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_shortcuts_never_edit_the_background_document() {
+        for id in ["save", "save-as", "find", "format-bold", "toggle-reading", "zoom-in", "print", "new"] {
+            assert!(!super::shortcut_for_window("settings", id));
+            assert!(super::shortcut_for_window("workspace-2", id));
+        }
+        assert!(super::shortcut_for_window("settings", "close-tab"));
+        assert!(!super::shortcut_for_window("unknown", "close-tab"));
+    }
 
     #[test]
     fn webviews_only_load_the_entry_page_of_the_app() {

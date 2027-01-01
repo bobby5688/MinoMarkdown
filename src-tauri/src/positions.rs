@@ -54,7 +54,7 @@ fn save(path: &Path, record: &Record) -> Result<(), String> {
     save_record(path, record, MAX_FILE)
 }
 
-/// Markdown keeps its place for the session only, as before; these records are for the kinds that are read like a book.
+/// Markdown uses the separate paragraph-aware store in reading.rs.
 fn tracked(store: &DocumentStore, token: &str) -> Result<String, String> {
     let (path, kind) = document_identity(store, token)?;
     if kind == DocumentKind::Markdown { return Err("OUT_OF_SCOPE".into()); }
@@ -102,6 +102,7 @@ fn relocate_keys(record: &mut Record, old: &Path, new: &Path) -> bool {
 
 /// Follows a rename or move made in the app. Positions are a convenience: failing here never fails the move.
 pub(crate) fn relocate(app: &AppHandle, old: &Path, new: &Path) {
+    crate::reading::relocate(app, old, new);
     let Ok(_guard) = WRITE_LOCK.lock() else { return };
     let Ok(path) = storage(app) else { return };
     let mut record = load(&path);

@@ -11,7 +11,7 @@ export function FloatingControls({ workspace: w }: { workspace: DocumentWorkspac
   const { ai, document, isPdf, panel, reading, setPanel, setReading, updateSettings, setTableView, settings, style, t, tableView, toggleDayNight, toolbar } = w
   const button = (label: string, pressed: boolean | undefined, onClick: () => void, icon: React.ReactNode, disabled = false) => <button type="button" className="float-button" title={label} aria-label={label} aria-pressed={pressed} disabled={disabled} onClick={onClick}>{icon}</button>
   return <div className="float-controls" role="toolbar" aria-orientation="vertical" aria-label={t('阅读控制')}>
-    {button(settings.showOutline ? t('隐藏大纲') : t('显示大纲'), settings.showOutline, () => updateSettings((current) => ({ showOutline: !current.showOutline })), <ListTree aria-hidden="true" />)}
+    {button(settings.showOutline ? t('隐藏大纲') : t('显示大纲'), settings.showOutline, () => { w.setNotesOpen(false); updateSettings({ showOutline: w.notesOpen || !settings.showOutline }) }, <ListTree aria-hidden="true" />)}
     {button(t('字体与风格'), panel === 'appearance', () => setPanel(panel === 'appearance' ? null : 'appearance'), <Type aria-hidden="true" />)}
     {ai.available && button(t('AI 问书'), ai.open, ai.toggleOpen, <Sparkles aria-hidden="true" />)}
     {button(style.dark ? t('切换到浅色') : t('切换到深色'), undefined, toggleDayNight, style.dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />)}

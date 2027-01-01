@@ -10,7 +10,13 @@ const MAX_AGE: Duration = Duration::from_secs(5 * 60);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
-pub struct StagingStore(Mutex<HashMap<String, (Vec<u8>, Instant)>>);
+pub struct StagingStore(Mutex<HashMap<String, StagedBytes>>);
+
+struct StagedBytes {
+    bytes: Vec<u8>,
+    created: Instant,
+    snapshot: Option<String>,
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,12 +33,16 @@ pub struct DiskAsset { pub url: String, pub relative: String }
 
 impl StagingStore {
     pub fn put(&self, bytes: Vec<u8>) -> Result<String, String> {
+        self.put_for(bytes, None)
+    }
+
+    fn put_for(&self, bytes: Vec<u8>, snapshot: Option<&str>) -> Result<String, String> {
         let mut items = self.0.lock().map_err(|_| "IO_ERROR")?;
-        items.retain(|_, (_, created)| created.elapsed() < MAX_AGE);
-        let held: usize = items.values().map(|(item, _)| item.len()).sum();
+        items.retain(|_, item| item.created.elapsed() < MAX_AGE);
+        let held: usize = items.values().map(|item| item.bytes.len()).sum();
         if held.saturating_add(bytes.len()) > MAX_TOTAL { return Err("STAGING_BUDGET".into()); }
         let id = format!("staged-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-        items.insert(id.clone(), (bytes, Instant::now()));
+        items.insert(id.clone(), StagedBytes { bytes, created: Instant::now(), snapshot: snapshot.map(str::to_owned) });
         Ok(id)
     }
     /// The bytes behind each staged reference, in the same order; fails when one is gone.
@@ -42,9 +52,19 @@ impl StagingStore {
     /// Stages each image for the webview to fetch, and returns the references to send in its place.
     /// When one does not fit, the ones staged before it are taken back, so a failed call holds no budget.
     pub fn put_all(&self, assets: impl IntoIterator<Item = HeldAsset>) -> Result<Vec<StagedAsset>, String> {
+        self.put_all_for(assets, None)
+    }
+
+    /// A failed page render can leave some images unread. Release those with their snapshot.
+    pub fn release_snapshot(&self, id: &str) -> Result<(), String> {
+        self.0.lock().map_err(|_| "IO_ERROR")?.retain(|_, item| item.snapshot.as_deref() != Some(id));
+        Ok(())
+    }
+
+    pub fn put_all_for(&self, assets: impl IntoIterator<Item = HeldAsset>, snapshot: Option<&str>) -> Result<Vec<StagedAsset>, String> {
         let mut staged = Vec::new();
         for asset in assets {
-            match self.put(asset.bytes) {
+            match self.put_for(asset.bytes, snapshot) {
                 Ok(id) => staged.push(StagedAsset { staged: id, url: asset.url, mime: asset.mime }),
                 Err(code) => { for item in staged { let _ = self.take(&item.staged); } return Err(code); }
             }
@@ -52,7 +72,7 @@ impl StagingStore {
         Ok(staged)
     }
     pub fn take(&self, id: &str) -> Result<Vec<u8>, String> {
-        self.0.lock().map_err(|_| "IO_ERROR")?.remove(id).map(|(bytes, _)| bytes).ok_or("STAGED_NOT_FOUND".into())
+        self.0.lock().map_err(|_| "IO_ERROR")?.remove(id).map(|item| item.bytes).ok_or("STAGED_NOT_FOUND".into())
     }
 }
 
@@ -73,6 +93,19 @@ pub fn read_staged(window: WebviewWindow, store: State<'_, StagingStore>, id: St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn releasing_a_snapshot_discards_only_its_unread_images() {
+        let store = StagingStore::default();
+        let image = || HeldAsset { url: "image".into(), mime: "image/png".into(), bytes: vec![1] };
+        let first = store.put_all_for([image(), image()], Some("first")).unwrap();
+        let other = store.put_all_for([image()], Some("second")).unwrap();
+        let draft = store.put_all([image()]).unwrap();
+        store.take(&first[0].staged).unwrap();
+        store.release_snapshot("first").unwrap();
+        assert_eq!(store.take(&first[1].staged).unwrap_err(), "STAGED_NOT_FOUND");
+        assert_eq!(store.take(&other[0].staged).unwrap(), [1]);
+        assert_eq!(store.take(&draft[0].staged).unwrap(), [1]);
+    }
     #[test]
     fn staged_bytes_are_handed_over_once() {
         let store = StagingStore::default();

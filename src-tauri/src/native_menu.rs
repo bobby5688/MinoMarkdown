@@ -80,6 +80,12 @@ pub fn label(id: &str, english: bool) -> &'static str {
         ("find-selection", true) => "Find Selection", ("find-selection", false) => "查找选中的文字",
         ("search-folder", true) => "Search in Open Folders", ("search-folder", false) => "在文件夹中搜索",
         ("ai", true) => "AI Assistant", ("ai", false) => "AI 助手",
+        ("reading-mark", true) => "Highlight", ("reading-mark", false) => "划线",
+        ("mark-yellow", true) => "Yellow", ("mark-yellow", false) => "黄色",
+        ("mark-green", true) => "Green", ("mark-green", false) => "绿色",
+        ("mark-blue", true) => "Blue", ("mark-blue", false) => "蓝色",
+        ("mark-pink", true) => "Pink", ("mark-pink", false) => "粉色",
+        ("mark-note", true) => "Add note", ("mark-note", false) => "添加批注",
         ("ai-explain", true) => "Explain", ("ai-explain", false) => "解释",
         ("ai-translate", true) => "Translate", ("ai-translate", false) => "翻译",
         ("ai-rewrite", true) => "Rewrite", ("ai-rewrite", false) => "改写",
@@ -184,9 +190,16 @@ pub fn accelerator(id: &str) -> Option<String> {
 /// are not here: the page does those itself.
 #[cfg(windows)]
 pub fn for_key(key: u32, shift: bool, alt: bool) -> Option<&'static str> {
+    // Ctrl++ on the number row, plus the numeric keypad's add and subtract keys.
+    if !alt {
+        match key {
+            0xBB | 0x6B => return Some("zoom-in"),
+            0x6D => return Some("zoom-out"),
+            _ => {}
+        }
+    }
     let name = match key {
         0x30..=0x39 | 0x41..=0x5A => char::from_u32(key)?,
-        0xBB => '=',
         0xBC => ',',
         0xBD => '-',
         _ => return None,
@@ -399,6 +412,14 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_zoom_keys_include_plus_and_the_keypad() {
+        assert_eq!(for_key(0xBB, true, false), Some("zoom-in"));
+        assert_eq!(for_key(0x6B, false, false), Some("zoom-in"));
+        assert_eq!(for_key(0x6D, false, false), Some("zoom-out"));
+        assert_eq!(for_key(0xBB, true, true), None);
+    }
     #[cfg(windows)]
     #[test]
     fn every_shortcut_is_found_by_its_key() {

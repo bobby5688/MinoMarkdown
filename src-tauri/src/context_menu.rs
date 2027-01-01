@@ -27,6 +27,7 @@ const MAX_CLIPBOARD_BYTES: usize = 20 * 1024 * 1024;
 
 /// Items only a right-click menu has. Main-menu ids (save, format-bold, …) may be used too.
 pub const CONTEXT_ITEMS: &[&str] = &[
+    "reading-mark", "mark-yellow", "mark-green", "mark-blue", "mark-pink", "mark-note",
     "cut", "copy", "paste", "select-all", "paste-plain", "copy-markdown", "copy-plain", "find-selection", "search-folder",
     "ai", "ai-explain", "ai-translate", "ai-rewrite", "ai-continue", "ai-ask", "paragraph", "insert", "insert-table",
     "insert-rule", "format-clear", "export", "reveal", "copy-path", "rename", "trash", "open-link", "copy-link", "edit-link",

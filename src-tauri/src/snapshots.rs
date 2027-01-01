@@ -142,16 +142,16 @@ pub fn create_snapshot(window: WebviewWindow, store: State<'_, SnapshotStore>, d
     register_with_pages(&store, markdown, title, assets, page_images, generation, revision)
 }
 #[tauri::command]
-pub fn release_snapshot(window: WebviewWindow, store: State<'_, SnapshotStore>, snapshot_id: String) -> Result<(), String> {
+pub fn release_snapshot(window: WebviewWindow, store: State<'_, SnapshotStore>, staging: State<'_, StagingStore>, snapshot_id: String) -> Result<(), String> {
     crate::require_workspace_window(&window)?;
     store.0.lock().map_err(|_| "IO_ERROR")?.remove(&snapshot_id);
-    Ok(())
+    staging.release_snapshot(&snapshot_id)
 }
 #[tauri::command(async)]
 pub fn read_snapshot(window: WebviewWindow, store: State<'_, SnapshotStore>, staging: State<'_, StagingStore>, snapshot_id: String) -> Result<SnapshotOut, String> {
     crate::require_workspace_window(&window)?;
     let item = snapshot(&store, &snapshot_id)?;
-    let assets = staging.put_all(item.assets.iter().chain(&item.page_images).cloned())?;
+    let assets = staging.put_all_for(item.assets.iter().chain(&item.page_images).cloned(), Some(&snapshot_id))?;
     Ok(SnapshotOut { markdown: item.markdown.clone(), title: item.title.clone(), assets, generation: item.generation, revision: item.revision })
 }
 #[tauri::command]
